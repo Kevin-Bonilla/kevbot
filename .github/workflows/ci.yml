@@ -1,12 +1,9 @@
 # CI for kevbot.
 #
-# Runs on every PR and on pushes to main. Three gates, in the order they
-# fail cheapest-first:
-#   1. install  — npm ci is the slow part; fail fast on a broken lockfile
-#   2. typecheck — tsc --noEmit, the real diagnostic source for this repo
-#   3. build     — the same compile the Dockerfile runs, via npm run build
-#   4. docker    — proves the image still builds, which catches breakage that
-#                  a bare tsc run cannot (COPY paths, .dockerignore drift)
+# Runs on every PR and on pushes to main. Two jobs:
+#   verify  — npm ci, typecheck (src and tests), unit tests, build, then prove
+#             the Docker image builds, loads node:sqlite, and starts cleanly
+#   scripts — ShellCheck on deploy/setup-vm.sh
 #
 # Node is pinned to 22 because the Dockerfile builds on node:22-alpine. A CI
 # green on a different major than production ships is a lie, so keep these in sync.
@@ -97,39 +94,11 @@ jobs:
           echo "::error::Image failed for an unexpected reason (exit $code)."
           exit 1
 
-  # The Terraform in deploy/tf creates the OCI Logging destination. Nothing
-  # else in CI touches it, and an invalid resource type or argument only shows
-  # up at `terraform plan` — against a real tenancy. `validate` catches schema
-  # mistakes, missing required arguments, and bad variable references without
-  # needing credentials or state.
-  terraform:
-    name: Validate Terraform
-    runs-on: ubuntu-latest
-
-    defaults:
-      run:
-        working-directory: deploy/tf
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: hashicorp/setup-terraform@v3
-        with:
-          # The wrapper's output parsing breaks `validate`'s exit codes.
-          terraform_wrapper: false
-
-      # No backend and no state: validate only needs the provider schema.
-      - name: Init
-        run: terraform init -backend=false -input=false -no-color
-
-      - name: Validate
-        run: terraform validate -no-color
-
-  # The two shell scripts are the parts most likely to be debugged on the VM at
-  # an inconvenient hour, and nothing else exercises them: setup-vm.sh needs a
-  # VM and check-agent.sh needs instance metadata. ShellCheck is static, so it
-  # runs on every PR. It ships on the GitHub-hosted Ubuntu image; the install is
-  # a fallback for the day that changes.
+  # deploy/setup-vm.sh is the part most likely to be debugged on the host at
+  # an inconvenient hour, and nothing else exercises it: it needs a real host,
+  # so ShellCheck is the static check that runs on every PR. ShellCheck ships
+  # on the GitHub-hosted Ubuntu image; the install is a fallback for the day
+  # that changes.
   scripts:
     name: Lint shell scripts
     runs-on: ubuntu-latest
@@ -144,4 +113,4 @@ jobs:
             sudo apt-get install -y shellcheck
           }
           shellcheck --version
-          shellcheck -S warning deploy/setup-vm.sh deploy/oci-logging/check-agent.sh
+          shellcheck -S warning deploy/setup-vm.sh

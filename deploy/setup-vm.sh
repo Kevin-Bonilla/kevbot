@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# One-time VM setup for Kevbot on an Oracle Always Free instance.
+# One-time setup for Kevbot on the production host, an old MacBook Pro running
+# Ubuntu.
 # Run as the deploy user (not root):  bash deploy/setup-vm.sh
 #
 # Idempotent: safe to re-run after pulling new code.
@@ -23,7 +24,7 @@ die() { printf '\n\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 SCRIPT_BEFORE="$(cksum "$APP_DIR/deploy/setup-vm.sh" 2>/dev/null || true)"
 
 say "Checking prerequisites"
-command -v docker >/dev/null || die "docker not found. On Oracle Linux/Ubuntu: install Docker, then re-run."
+command -v docker >/dev/null || die "docker not found. Install Docker Engine on Ubuntu, then re-run."
 command -v git   >/dev/null || die "git not found. Install it and re-run."
 
 # Try to start the daemon if it is not already up. `docker info` is a poor
@@ -79,8 +80,8 @@ else
 fi
 
 # --- Re-exec if this script updated itself ---
-# This script normally runs from the clone it is about to update (the deploy
-# workflow runs `bash deploy/setup-vm.sh` in /opt/kevbot). The pull above
+# This script normally runs from the clone it is about to update (the manual
+# deploy runs `bash deploy/setup-vm.sh` in /opt/kevbot). The pull above
 # replaces that file on disk, but bash opened it before the pull and keeps
 # reading the old copy, so a change to this script used to take effect only on
 # the NEXT deploy. That is why the first deploy of the KEVBOT_COMMIT stamp
@@ -178,14 +179,6 @@ else
   echo "    kevbot:latest"
 fi
 
-# --- OCI Logging ---
-# Deliberately NOT automated here. Shipping logs to OCI Logging needs an agent
-# configuration created in the OCI Console (or API) against this instance's
-# dynamic group, plus an IAM policy; none of that can be done from this VM
-# without credentials it should not have. See deploy/oci-logging/README.md.
-# This script only guarantees the precondition: a host directory the agent can
-# tail, which the systemd unit's bind mount and chown above already provide.
-
 cat <<'EOF'
 
 Done. Useful commands:
@@ -194,12 +187,7 @@ Done. Useful commands:
   journalctl -u kevbot --since "1 hour ago" -p err
   sudo systemctl restart kevbot   # after a git pull + rebuild
 
-Send these logs to OCI Logging (optional, one-time Console + IAM setup):
-  see /opt/kevbot/deploy/oci-logging/README.md
-  sudo bash /opt/kevbot/deploy/oci-logging/check-agent.sh --emit-test
-
 Note: .env, data/whitelisted_users.json, data/blacklisted_users.json and
-data/kevbot.db are gitignored, so they live only on this VM. Back them up if
-this box is disposable — Oracle's free tier can be reclaimed if an account is
-idle.
+data/kevbot.db are gitignored and exist only on this host. Back them up before
+reinstalling or replacing the machine.
 EOF
