@@ -12,8 +12,9 @@ const log = createLogger('bot');
  * discord.js actually emits, with their real payloads:
  *
  *   - shardDisconnect (close code, reason, wasClean, shardId) — the shard will
- *     not reconnect on its own. That is a warning: the bot is deaf until
- *     something restarts it.
+ *     not reconnect on its own. It is logged at error and the caller exits so
+ *     systemd restarts the bot; `Client.isReady()` stays true for this state,
+ *     so the heartbeat alone would keep pinging a deaf process.
  *   - shardReconnecting (shardId) — discord.js is reconnecting or
  *     re-identifying after a recoverable drop.
  *   - shardReady (shardId) and shardResume (shardId, replayedEvents) — the
@@ -29,14 +30,20 @@ const log = createLogger('bot');
  * discord.js's ClientEvents map; tests pass an EventEmitter cast through
  * `as unknown as Client` and emit these same event names.
  */
-export function attachGatewayLogging(client: Client): void {
+export interface GatewayLoggingOptions {
+  /** Called after an unrecoverable shard disconnect has been logged. */
+  onUnrecoverableDisconnect?: () => void;
+}
+
+export function attachGatewayLogging(client: Client, options: GatewayLoggingOptions = {}): void {
   client.on('shardDisconnect', (closeEvent: CloseEvent, shardId: number) => {
-    log.warn('Gateway shard disconnected', {
+    log.error('Gateway shard disconnected; discord.js will not reconnect it', {
       shardId,
       code: closeEvent.code,
       reason: closeEvent.reason,
       wasClean: closeEvent.wasClean,
     });
+    options.onUnrecoverableDisconnect?.();
   });
 
   client.on('shardReconnecting', (shardId: number) => {

@@ -38,9 +38,9 @@ afterEach(() => {
 });
 
 /** An EventEmitter wearing a Client's type, wired exactly like src/index.ts does. */
-function fakeClient(): EventEmitter {
+function fakeClient(onUnrecoverableDisconnect?: () => void): EventEmitter {
   const emitter = new EventEmitter();
-  attachGatewayLogging(emitter as unknown as Client);
+  attachGatewayLogging(emitter as unknown as Client, { onUnrecoverableDisconnect });
   return emitter;
 }
 
@@ -54,8 +54,9 @@ function records(): Record<string, any>[] {
 }
 
 describe('attachGatewayLogging', () => {
-  it('warns on shardDisconnect with the close code, reason, wasClean and shard id', () => {
-    const client = fakeClient();
+  it('logs error on shardDisconnect and reports it as unrecoverable', () => {
+    const onUnrecoverableDisconnect = vi.fn();
+    const client = fakeClient(onUnrecoverableDisconnect);
 
     client.emit(
       'shardDisconnect',
@@ -66,8 +67,8 @@ describe('attachGatewayLogging', () => {
     expect(records()).toHaveLength(1);
     expect(records()[0]).toMatchObject({
       scope: 'bot',
-      level: 'warn',
-      msg: 'Gateway shard disconnected',
+      level: 'error',
+      msg: 'Gateway shard disconnected; discord.js will not reconnect it',
       fields: {
         shardId: 2,
         code: 4004,
@@ -75,10 +76,12 @@ describe('attachGatewayLogging', () => {
         wasClean: false,
       },
     });
+    expect(onUnrecoverableDisconnect).toHaveBeenCalledTimes(1);
   });
 
-  it('warns on shardReconnecting with the shard id', () => {
-    const client = fakeClient();
+  it('warns on shardReconnecting with the shard id and does not exit', () => {
+    const onUnrecoverableDisconnect = vi.fn();
+    const client = fakeClient(onUnrecoverableDisconnect);
 
     client.emit('shardReconnecting', 1);
 
@@ -90,6 +93,7 @@ describe('attachGatewayLogging', () => {
         fields: { shardId: 1 },
       },
     ]);
+    expect(onUnrecoverableDisconnect).not.toHaveBeenCalled();
   });
 
   it('logs info on shardReady', () => {

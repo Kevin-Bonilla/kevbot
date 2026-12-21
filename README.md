@@ -228,10 +228,12 @@ object per line:
 {"time":"2026-12-21T04:41:51.537Z","level":"info","service":"kevbot","host":"kevbot","pid":42,"scope":"deploy","msg":"Posted the deployment awake announcement","fields":{"previousPid":8,"downSeconds":3}}
 ```
 
-Every record carries `time`, `level`, `service`, `host`, `pid`, `msg`, a
-`scope` naming the module, and the call's `fields`. An Error in the fields
-becomes `{ name, message, code?, stack?, cause? }` inside the same record, so
-its stack travels with it. `LOG_LEVEL` (default `info`) filters both copies;
+Every record has `time`, `level`, `service`, `host`, `pid`, and `msg`. `scope`
+appears when the logger was created with one, and `fields` when the call passed
+context. The unit sets the container hostname to `kevbot`, so `host` stays
+stable across deploys. An Error in the fields becomes `{ name, message, code?,
+stack?, cause? }` inside the same record, so its stack travels with it.
+`LOG_LEVEL` (default `info`) filters both copies;
 `LOG_FILE` changes the file path. There is no `LOG_FORMAT` switch. The journal
 is for people and the file is for tools.
 
@@ -280,12 +282,14 @@ sudo logrotate -d /etc/logrotate.d/kevbot
 
 The bot uses a dead-man's switch for alerting. Create a check at
 [healthchecks.io](https://healthchecks.io) (or any service that accepts a GET
-and alerts when pings stop) with a 5-minute period and a 5-minute grace time,
+and alerts when pings stop) with a 5-minute period and a 10-minute grace time,
 then set its ping URL as `HEARTBEAT_URL` in `/opt/kevbot/.env`. Once the
 gateway is ready, the bot pings that URL every 5 minutes. The first ping comes
 after a full interval, so a crash loop that never stays ready does not look
 healthy. Missed pings cover a crashed bot, a hung process, a bad token that
 never reaches ready, a crash loop, and the MacBook losing power or network.
+The 10-minute grace covers a deploy: pings stop while the container restarts,
+and the first ping of the new process comes after up to 5 minutes.
 The ping carries no log content and no Discord data. The URL is a secret;
 anyone who has it can fake liveness, so the bot never logs it. A failed ping
 logs the HTTP status or a redacted error summary. When `HEARTBEAT_URL` is

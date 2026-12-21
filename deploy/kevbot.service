@@ -41,9 +41,12 @@ Environment=NODE_ENV=production
 # Keep the default json-file driver so `docker logs kevbot` works, and cap its
 # copy in /var/lib/docker; switching to the journald driver would ingest the
 # same lines a second time.
+# --hostname keeps the `host` field in log records stable ("kevbot") across
+# deploys; Docker would otherwise use the container ID as the hostname.
 ExecStartPre=-/usr/bin/docker rm -f kevbot
 ExecStart=/usr/bin/docker run \
   --name kevbot \
+  --hostname kevbot \
   --restart=no \
   --log-opt max-size=10m \
   --log-opt max-file=3 \

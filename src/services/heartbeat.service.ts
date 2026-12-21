@@ -19,8 +19,9 @@ const PING_TIMEOUT_MS = 5000;
  * Rules that make the signal trustworthy:
  *   - The first ping happens ONLY after one full interval. Pinging at startup
  *     would make a crash loop that never stays ready look healthy.
- *   - A tick only pings when the gateway is ready; a bot alive but deaf is not
- *     healthy, so the pings stop and the external check alerts.
+ *   - A tick only pings when the gateway reports ready. An unrecoverable shard
+ *     disconnect exits the process (see logging/gateway.ts), so pings stop when
+ *     the bot is deaf.
  *   - The URL is a secret (anyone who has it can fake liveness). It is never
  *     logged, not even its path or UUID; a failed ping logs the HTTP status or
  *     a redacted error summary (name, message, code).
@@ -62,6 +63,13 @@ export function startHeartbeat(
         method: 'GET',
         signal: AbortSignal.timeout(PING_TIMEOUT_MS),
       });
+
+      // Nothing reads the body; cancel it so the HTTP connection is released.
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Only the status matters; a failed cancel does not change the result.
+      }
 
       if (response.ok) {
         log.debug('Heartbeat ping succeeded', { status: response.status });

@@ -12,6 +12,7 @@ import { slashCommands } from './commands/registry';
 dotenv.config();
 
 const log = createLogger('bot');
+let shuttingDown = false;
 
 /**
  * Record the effective logging setup before anything else can fail.
@@ -47,7 +48,14 @@ const client = new Client({
   ],
 });
 
-attachGatewayLogging(client);
+attachGatewayLogging(client, {
+  // discord.js will not reconnect a shard after an unrecoverable close, and
+  // Client.isReady() stays true. Exit so systemd restarts the bot instead of
+  // letting the heartbeat ping for a process that is permanently deaf.
+  onUnrecoverableDisconnect: () => {
+    if (!shuttingDown) process.exit(1);
+  },
+});
 const heartbeat = startHeartbeat(client);
 
 const TOKEN = process.env.DISCORD_TOKEN;
@@ -283,7 +291,6 @@ if (TOKEN && TOKEN !== 'YOUR_TOKEN_HERE') {
  * call cannot outlast docker stop's 30 seconds and turn into a SIGKILL. SIGINT
  * is deliberately left quiet: it is a local Ctrl-C, not a deployment.
  */
-let shuttingDown = false;
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
