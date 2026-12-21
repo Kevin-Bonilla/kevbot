@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Client } from 'discord.js';
 import { ADMIN_CHANNELS } from '../config/admin-channels';
-import { log } from '../logging/logger';
+import { createLogger } from '../logging/logger';
+
+const log = createLogger('deploy');
 
 /**
  * Deployment announcements.
@@ -104,7 +106,10 @@ function writeMarker(): void {
     fs.writeFileSync(tmp, JSON.stringify(marker));
     fs.renameSync(tmp, target);
   } catch (err) {
-    log.error('Could not write the deploy marker; the awake announcement will be skipped:', err);
+    log.error('Could not write the deploy marker; the awake announcement will be skipped', {
+      file: target,
+      err,
+    });
   }
 }
 
@@ -120,7 +125,7 @@ function readMarker(): DeployMarker | null {
     raw = fs.readFileSync(file, 'utf8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      log.warn(`Could not read the deploy marker ${file}; assuming no deploy:`, err);
+      log.warn('Could not read the deploy marker; assuming no deploy', { file, err });
     }
     return null;
   }
@@ -132,7 +137,7 @@ function readMarker(): DeployMarker | null {
     }
     return { at: parsed.at, pid: typeof parsed.pid === 'number' ? parsed.pid : 0 };
   } catch (err) {
-    log.warn(`Ignoring an unreadable deploy marker at ${file}:`, err);
+    log.warn('Ignoring an unreadable deploy marker', { file, err });
     clearMarker();
     return null;
   }
@@ -144,7 +149,7 @@ function clearMarker(): void {
     fs.unlinkSync(deploymentMarkerPath());
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      log.warn('Could not remove the deploy marker:', err);
+      log.warn('Could not remove the deploy marker', { file: deploymentMarkerPath(), err });
     }
   }
 }
@@ -163,8 +168,9 @@ async function sendToChannel(client: Client, content: string): Promise<boolean> 
     const channel = await withTimeout(client.channels.fetch(ANNOUNCEMENT_CHANNEL_ID), SEND_TIMEOUT_MS);
     if (!channel || !channel.isSendable()) {
       log.warn(
-        `Deployment announcement channel ${ANNOUNCEMENT_CHANNEL_ID} is missing or not sendable; ` +
-        'check the bot is still in the guild and can post there.'
+        'Deployment announcement channel is missing or not sendable; ' +
+        'check the bot is still in the guild and can post there',
+        { channelId: ANNOUNCEMENT_CHANNEL_ID }
       );
       return false;
     }
@@ -173,7 +179,10 @@ async function sendToChannel(client: Client, content: string): Promise<boolean> 
     await withTimeout<unknown>(channel.send(content), SEND_TIMEOUT_MS);
     return true;
   } catch (err) {
-    log.error('Could not post the deployment announcement:', err);
+    log.error('Could not post the deployment announcement', {
+      channelId: ANNOUNCEMENT_CHANNEL_ID,
+      err,
+    });
     return false;
   }
 }
@@ -202,16 +211,21 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
  */
 export async function announceGoingDown(client: Client): Promise<void> {
   if (!announcementsEnabled()) {
-    log.debug('Deployment announcements are off (NODE_ENV is not production).');
+    log.debug('Deployment announcements are off (NODE_ENV is not production)', {
+      env: process.env.NODE_ENV,
+    });
     return;
   }
 
   writeMarker();
   const sent = await sendToChannel(client, DEPLOY_SLEEP_MESSAGE);
   if (sent) {
-    log.info('Posted the deployment sleep announcement.');
+    log.info('Posted the deployment sleep announcement', { channelId: ANNOUNCEMENT_CHANNEL_ID });
   } else {
-    log.warn('The sleep announcement was not posted; the marker is kept so the restart can still announce.');
+    log.warn(
+      'The sleep announcement was not posted; the marker is kept so the restart can still announce',
+      { channelId: ANNOUNCEMENT_CHANNEL_ID }
+    );
   }
 }
 
@@ -225,21 +239,23 @@ export async function announceGoingDown(client: Client): Promise<void> {
  */
 export async function announceBackUp(client: Client): Promise<void> {
   if (!announcementsEnabled()) {
-    log.debug('Deployment announcements are off (NODE_ENV is not production).');
+    log.debug('Deployment announcements are off (NODE_ENV is not production)', {
+      env: process.env.NODE_ENV,
+    });
     return;
   }
 
   const marker = readMarker();
   if (!marker) {
-    log.debug('No deploy marker; not announcing a restart.');
+    log.debug('No deploy marker; not announcing a restart', { file: deploymentMarkerPath() });
     return;
   }
 
   const age = Date.now() - marker.at;
   if (age > DEPLOY_MARKER_TTL_MS) {
     log.warn(
-      `Ignoring a stale deploy marker (${Math.round(age / 60_000)} min old, previous pid ${marker.pid}); ` +
-      'not announcing a restart.'
+      'Ignoring a stale deploy marker; not announcing a restart',
+      { previousPid: marker.pid, ageSeconds: Math.round(age / 1000) }
     );
     clearMarker();
     return;
@@ -247,13 +263,15 @@ export async function announceBackUp(client: Client): Promise<void> {
 
   const sent = await sendToChannel(client, DEPLOY_AWAKE_MESSAGE);
   if (!sent) {
-    log.warn('The awake announcement was not posted; the marker is kept for the next restart.');
+    log.warn('The awake announcement was not posted; the marker is kept for the next restart', {
+      channelId: ANNOUNCEMENT_CHANNEL_ID,
+    });
     return;
   }
 
   clearMarker();
-  log.info(
-    `Posted the deployment awake announcement (previous pid ${marker.pid}, ` +
-    `down for ${Math.round(age / 1000)}s).`
-  );
+  log.info('Posted the deployment awake announcement', {
+    previousPid: marker.pid,
+    downSeconds: Math.round(age / 1000),
+  });
 }

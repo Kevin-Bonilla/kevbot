@@ -1,37 +1,48 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import util from 'node:util';
+import { formatFieldEntries, sanitizeFields, type SafeFields } from './log-fields';
 
 /**
- * Central app logger. Writes every line to the console AND appends it to a
- * log file (logs/kevbot.log by default), so behavior that only used to show
- * up in a terminal — scans, kicks, aborted purges — is preserved on disk.
+ * Central app logger. The console/journald copy is always human-readable text;
+ * the log file is always JSON Lines (one object per line), so local tools such
+ * as `jq` can filter records and an Error stack stays inside one record.
+ * Nothing ships logs off the host.
  *
- * Configuration (.env):
- *   LOG_LEVEL   one of debug | info | warn | error (default: info)
- *   LOG_FORMAT  text | json — serialization of the LOG FILE (default: text)
- *   LOG_FILE    full path override (default: <project>/logs/kevbot.log)
- *
- * Config is read lazily on every call: dotenv may be loaded after this
- * module is imported, and tests may change it at runtime.
- *
- * LOG_FORMAT=json is an optional local structured-log mode. With `json`, each
- * entry is one self-contained JSON object (`time`, `level`, `msg`, ...) that
- * local tools such as `jq` can filter, and a stack trace stays a single log
- * record instead of a dozen disconnected lines. Nothing ships logs off the
- * host; the journal and the log file are the only destinations.
- *
- * The console copy is always text, regardless of LOG_FORMAT: journald is read
- * by humans, and `journalctl -u kevbot` should stay legible.
+ * Configuration (.env), read lazily on every call:
+ *   LOG_LEVEL   debug | info | warn | error (default: info; unknown -> info)
+ *   LOG_FILE    path override (default: <project>/logs/kevbot.log; relative
+ *               paths resolve from the working directory)
  *
  * Usage:
  *   import { log } from '../logging/logger';
  *   log.info('Purge started', { guildId, targetCount });
- *   log.error('Purge aborted', err);   // stack included for Errors
+ *   log.error('Purge aborted', { guildId, err });   // Error values keep their stack
+ *
+ * Scoped loggers (the scope is trimmed and shown in every record):
+ *   const log = createLogger('purge');
+ *   log.warn('Kick skipped', { userId, reason });
+ *
+ * Values in `fields` are sanitized before serialization (see log-fields.ts):
+ * Error -> { name, message, code?, stack?, cause? }, bigint -> string,
+ * Date -> ISO string, circular references -> "[Circular]". A broken log file
+ * or console never throws out of the logger.
  */
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
-export type LogFormat = 'text' | 'json';
+export type LogFields = Record<string, unknown>;
+
+export interface Logger {
+  debug(message: string, fields?: LogFields): void;
+  info(message: string, fields?: LogFields): void;
+  warn(message: string, fields?: LogFields): void;
+  error(message: string, fields?: LogFields): void;
+}
+
+export interface LogTarget {
+  level: LogLevel;
+  /** Absolute path of the appended JSON Lines file. */
+  file: string;
+}
 
 const LEVEL_WEIGHT: Record<LogLevel, number> = {
   debug: 10,
@@ -41,174 +52,213 @@ const LEVEL_WEIGHT: Record<LogLevel, number> = {
 };
 
 const CONSOLE_METHODS: Record<LogLevel, (line: string) => void> = {
-  debug: (l) => console.debug(l),
-  info: (l) => console.log(l),
-  warn: (l) => console.warn(l),
-  error: (l) => console.error(l),
+  debug: (line) => console.debug(line),
+  info: (line) => console.log(line),
+  warn: (line) => console.warn(line),
+  error: (line) => console.error(line),
 };
 
 /** Constant field on every JSON record; lets local queries filter by service. */
 const SERVICE_NAME = 'kevbot';
 
-class Logger {
-  // Directory of the currently-active log file; we only mkdir when it changes.
-  private activeDir: string | null = null;
-  // One-shot flag so a permanently unwritable log file cannot flood the console.
-  private static warnedAboutFile = false;
-  // os.hostname() is a syscall; resolve it once instead of on every line.
-  private static cachedHost: string | null = null;
+/**
+ * Module-level state shared by every scoped logger:
+ * - ensuredDirs: mkdir a directory once; appendFileSync reopens the file on
+ *   every write (which is also what lets logrotate rotate it).
+ * - warnedAboutFile: one-shot warning if the file is unwritable, so an
+ *   unmounted volume cannot flood the console.
+ * - cachedHost: os.hostname() is a syscall; resolve it once.
+ */
+const ensuredDirs = new Set<string>();
+let warnedAboutFile = false;
+let cachedHost: string | null = null;
 
-  debug(...args: unknown[]): void { this.write('debug', args); }
-  info(...args: unknown[]): void { this.write('info', args); }
-  warn(...args: unknown[]): void { this.write('warn', args); }
-  error(...args: unknown[]): void { this.write('error', args); }
-
-  /**
-   * Logs one entry at `level`. Never throws: a broken or unwritable log
-   * file must not take the bot down — the console copy goes out either way.
-   */
-  private write(level: LogLevel, args: unknown[]): void {
-    if (LEVEL_WEIGHT[level] < Logger.currentMinWeight()) return;
-
-    // One timestamp for both copies, so the journald line and the file line
-    // always agree and can be correlated.
-    const at = new Date();
-    const text = Logger.textLine(at, level, args);
-
-    CONSOLE_METHODS[level](text);
-
-    let filePath = '<unresolved>';
-    try {
-      filePath = Logger.logFilePath();
-      const dir = path.dirname(filePath);
-      if (this.activeDir !== dir) {
-        fs.mkdirSync(dir, { recursive: true });
-        this.activeDir = dir;
-      }
-      const line = Logger.currentFormat() === 'json' ? Logger.jsonLine(at, level, args) : text;
-      fs.appendFileSync(filePath, line + '\n');
-    } catch (err) {
-      // A broken log file must not take the bot down, and must not spam the
-      // console on every single line. Warn once with the cause (usually a
-      // permissions problem on a mounted volume) then stay quiet.
-      if (!Logger.warnedAboutFile) {
-        Logger.warnedAboutFile = true;
-        console.error(
-          `[logger] cannot write log file (${filePath}): ` +
-          `${err instanceof Error ? err.message : String(err)}. ` +
-          'Continuing without the file log; see stdout/journald.'
-        );
-      }
-    }
-  }
-
-  /** `[2026-11-04T19:58:13.123Z] [INFO ] message` */
-  private static textLine(at: Date, level: LogLevel, args: unknown[]): string {
-    return `[${at.toISOString()}] [${level.toUpperCase().padEnd(5)}] ${Logger.format(args)}`;
-  }
-
-  /**
-   * One JSON object per line, no inner newlines (stack traces are escaped),
-   * so each entry stays one record for local tools such as jq or grep:
-   *   {"time":"2026-11-04T19:58:13.123Z","level":"error","service":"kevbot",
-   *    "host":"...","pid":42,"msg":"Command purge failed:",
-   *    "error":{"name":"KevbotError","message":"...","stack":"..."}}
-   */
-  private static jsonLine(at: Date, level: LogLevel, args: unknown[]): string {
-    // Pull an Error out of the arguments so it becomes structured fields
-    // instead of being flattened into the message string.
-    const error = args.find((a): a is Error => a instanceof Error);
-    const rest = error ? args.filter((a) => a !== error) : args;
-    const msg = rest.length > 0 ? util.format(...rest).trim() : (error?.message ?? '');
-
-    const record: Record<string, unknown> = {
-      time: at.toISOString(),
-      level,
-      service: SERVICE_NAME,
-      host: Logger.hostname(),
-      pid: process.pid,
-      msg,
-    };
-
-    if (error) {
-      record.error = {
-        name: error.name,
-        message: error.message,
-        // errno-style codes (EPIPE, EACCES, ...) are the useful part of
-        // filesystem/network failures, so keep them when present.
-        code: (error as NodeJS.ErrnoException).code,
-        stack: error.stack,
-      };
-    }
-
-    return JSON.stringify(record);
-  }
-
-  private static hostname(): string {
-    if (Logger.cachedHost === null) {
-      try {
-        Logger.cachedHost = os.hostname();
-      } catch {
-        Logger.cachedHost = 'unknown';
-      }
-    }
-    return Logger.cachedHost;
-  }
-
-  private static currentLevel(): LogLevel {
-    const raw = (process.env.LOG_LEVEL ?? 'info').trim().toLowerCase();
-    return (raw in LEVEL_WEIGHT ? raw : 'info') as LogLevel;
-  }
-
-  private static currentMinWeight(): number {
-    return LEVEL_WEIGHT[Logger.currentLevel()];
-  }
-
-  private static currentFormat(): LogFormat {
-    return (process.env.LOG_FORMAT ?? 'text').trim().toLowerCase() === 'json' ? 'json' : 'text';
-  }
-
-  private static logFilePath(): string {
-    const override = process.env.LOG_FILE;
-    // Resolve overrides: the startup line must name the real file on disk,
-    // and the container's cwd is /app, so a relative `logs/kevbot.log` is
-    // /app/logs/kevbot.log, not the literal string.
-    if (override && override.trim()) return path.resolve(override.trim());
-    return path.resolve(__dirname, '../../logs/kevbot.log');
-  }
-
-  /** Console-style formatting; a lone Error carries its full stack. */
-  private static format(args: unknown[]): string {
-    if (args.length === 1 && args[0] instanceof Error) {
-      return (args[0] as Error).stack ?? String(args[0]);
-    }
-    return util.format(...args);
-  }
-
-  static target(): LogTarget {
-    return {
-      level: Logger.currentLevel(),
-      format: Logger.currentFormat(),
-      file: Logger.logFilePath(),
-    };
-  }
+function isLogLevel(value: string): value is LogLevel {
+  return value === 'debug' || value === 'info' || value === 'warn' || value === 'error';
 }
 
-export interface LogTarget {
-  level: LogLevel;
-  /** Format of the log FILE; the console is always text. */
-  format: LogFormat;
-  /** Absolute path of the appended log file. */
-  file: string;
+function currentLevel(): LogLevel {
+  const raw = (process.env.LOG_LEVEL ?? 'info').trim().toLowerCase();
+  return isLogLevel(raw) ? raw : 'info';
+}
+
+function logFilePath(): string {
+  const override = (process.env.LOG_FILE ?? '').trim();
+  // Resolve overrides: the startup line must name the real file on disk, and
+  // the container's cwd is /app, so a relative `logs/kevbot.log` is
+  // /app/logs/kevbot.log, not the literal string.
+  if (override) return path.resolve(override);
+  // Compiled, __dirname is dist/logging -> <project>/logs/kevbot.log;
+  // in the container that is /app/logs/kevbot.log (the host bind mount).
+  return path.resolve(__dirname, '../../logs/kevbot.log');
+}
+
+function hostname(): string {
+  if (cachedHost === null) {
+    try {
+      cachedHost = os.hostname() || 'unknown';
+    } catch {
+      cachedHost = 'unknown';
+    }
+  }
+  return cachedHost;
 }
 
 /**
- * The effective logging configuration. Log it once at startup so the journal
- * records which file the bot is writing. That is the first thing to check when
- * a log line cannot be found on the host.
+ * The effective logging configuration, for startup diagnostics: log it once so
+ * the journal records the level and file the bot is using. That is the first
+ * thing to check when a log line cannot be found on the host.
  */
 export function logTarget(): LogTarget {
-  return Logger.target();
+  return { level: currentLevel(), file: logFilePath() };
 }
 
-export const log = new Logger();
+/**
+ * Creates a logger whose records carry `scope` (trimmed; an empty scope is
+ * omitted). Modules should create one scoped logger at module scope.
+ */
+export function createLogger(scope?: string): Logger {
+  const normalizedScope = typeof scope === 'string' ? scope.trim() : '';
+  return {
+    debug: (message, fields) => write('debug', normalizedScope, message, fields),
+    info: (message, fields) => write('info', normalizedScope, message, fields),
+    warn: (message, fields) => write('warn', normalizedScope, message, fields),
+    error: (message, fields) => write('error', normalizedScope, message, fields),
+  };
+}
+
+/** Root logger for modules that do not need a scope. */
+export const log: Logger = createLogger();
+
+/**
+ * Logs one entry at `level`. Never throws: a broken or unwritable log file
+ * must not take the bot down, and the console copy goes out either way.
+ */
+function write(level: LogLevel, scope: string, message: string, fields?: LogFields): void {
+  try {
+    // Filter before touching the message or fields: a dropped level costs
+    // nothing and must not trigger getters or serialization work.
+    if (LEVEL_WEIGHT[level] < LEVEL_WEIGHT[currentLevel()]) return;
+
+    // One timestamp for both copies, so the journal line and the file record
+    // always agree and can be correlated.
+    const at = new Date();
+    const msg = messageText(message);
+    const safeFields = sanitizeFields(fields);
+
+    let text: string;
+    try {
+      text = textLine(at, level, scope, msg, safeFields);
+    } catch {
+      text = rawTextLine(at, level, scope, msg);
+    }
+
+    // Console/journald first: the file is best-effort and must never stop the
+    // human-readable copy.
+    emitConsole(level, text);
+
+    let filePath = '<unresolved>';
+    try {
+      filePath = logFilePath();
+      const dir = path.dirname(filePath);
+      if (!ensuredDirs.has(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+        ensuredDirs.add(dir);
+      }
+      fs.appendFileSync(filePath, jsonLine(at, level, scope, msg, safeFields) + '\n');
+    } catch (err) {
+      warnAboutFile(filePath, err);
+    }
+  } catch {
+    // Logging must never take the bot down: swallow anything unexpected.
+  }
+}
+
+function emitConsole(level: LogLevel, line: string): void {
+  try {
+    CONSOLE_METHODS[level](line);
+  } catch {
+    // A broken console must not stop the file copy either.
+  }
+}
+
+/** Warns once per process that the file log is down; the console copy continues. */
+function warnAboutFile(filePath: string, err: unknown): void {
+  if (warnedAboutFile) return;
+  warnedAboutFile = true;
+  try {
+    let reason: string;
+    try {
+      reason = err instanceof Error ? err.message : String(err);
+    } catch {
+      reason = 'unknown error';
+    }
+    console.error(
+      `[logger] cannot write log file (${filePath}): ${reason}. ` +
+      'Continuing without the file log; see stdout/journald.'
+    );
+  } catch {
+    // Even the warning must not escape the logger.
+  }
+}
+
+function messageText(message: unknown): string {
+  if (typeof message === 'string') return message;
+  try {
+    return String(message);
+  } catch {
+    return '[unprintable message]';
+  }
+}
+
+/** `[2026-11-04T19:58:13.123Z] [INFO ] [scope] message key=value` */
+function textLine(at: Date, level: LogLevel, scope: string, message: string, fields: SafeFields): string {
+  const prefix = `[${at.toISOString()}] [${level.toUpperCase().padEnd(5)}]`;
+  const parts = [prefix];
+  if (scope) parts.push(`[${scope}]`);
+  if (message) parts.push(message);
+  parts.push(...formatFieldEntries(fields));
+  return parts.join(' ');
+}
+
+/** Minimal text line used only if field formatting somehow fails. */
+function rawTextLine(at: Date, level: LogLevel, scope: string, message: string): string {
+  let time: string;
+  try {
+    time = at.toISOString();
+  } catch {
+    time = 'invalid-time';
+  }
+  const prefix = `[${time}] [${level.toUpperCase().padEnd(5)}]`;
+  return [prefix, scope ? `[${scope}]` : '', message].filter(Boolean).join(' ');
+}
+
+/**
+ * One JSON object per line, no inner newlines (stack traces are escaped), so
+ * each entry stays one record for local tools such as jq or grep:
+ *   {"time":"2026-11-04T19:58:13.123Z","level":"error","service":"kevbot",
+ *    "host":"...","pid":42,"scope":"purge","msg":"Purge failed",
+ *    "fields":{"guildId":"1","err":{"name":"Error","message":"...",
+ *    "stack":"..."}}}
+ */
+function jsonLine(at: Date, level: LogLevel, scope: string, message: string, fields: SafeFields): string {
+  const record: Record<string, unknown> = {
+    time: at.toISOString(),
+    level,
+    service: SERVICE_NAME,
+    host: hostname(),
+    pid: process.pid,
+  };
+  if (scope) record.scope = scope;
+  record.msg = message;
+  if (Object.keys(fields).length > 0) record.fields = fields;
+
+  try {
+    return JSON.stringify(record);
+  } catch {
+    // The sanitizer makes the fields JSON-safe; this guard only protects the
+    // caller from an unexpected failure by dropping the fields.
+    const { fields: _dropped, ...envelope } = record;
+    return JSON.stringify(envelope);
+  }
+}

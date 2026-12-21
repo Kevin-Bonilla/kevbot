@@ -2,8 +2,10 @@ import fs from 'fs';
 import path from 'path';
 import { Client, Collection, Message, NewsChannel, PublicThreadChannel, TextChannel } from 'discord.js';
 import { UserRecord, KickOutcome, PurgeResult } from '../types/users';
-import { log } from '../logging/logger';
+import { createLogger } from '../logging/logger';
 import { WhitelistMalformedError, BlacklistMalformedError } from '../errors';
+
+const log = createLogger('purge');
 
 // The data directory is overridable so tests can point at a temp dir instead of
 // the real data/. These are FUNCTIONS, not module-level consts, precisely so the
@@ -40,31 +42,39 @@ export class InactiveUserService {
     client: Client,
     onProgress?: (completedChannels: number, totalChannels: number, channelName: string) => void
   ): Promise<UserRecord[]> {
-    log.debug("Starting inactive user scan...");
     const cutoffDate = new Date();
     cutoffDate.setFullYear(cutoffDate.getFullYear() - 1);
 
-    log.debug(`Cutoff date set to: ${cutoffDate.toISOString()}`);
+    log.debug('Inactive-user scan cutoff computed', { cutoff: cutoffDate.toISOString() });
 
     const activeUsers = new Set<string>();
 
     const guild = client.guilds.cache.first();
     if (!guild) {
-      log.error("No guild found. Could not check members.");
+      log.error('Cannot scan for inactive users: no guild found', {
+        guildCount: client.guilds.cache.size,
+        clientReady: client.isReady(),
+      });
       return [];
     }
 
     const channels = [...guild.channels.cache
       .filter((c): c is TextChannel | NewsChannel | PublicThreadChannel => c.isTextBased())
       .values()];
-    log.info(`Dry-run scan: scanning ${channels.length} text channels`);
+    const scanStartedAt = Date.now();
+    log.info('Dry-run scan started', { guildId: guild.id, channelCount: channels.length });
 
     let completed = 0;
     for (const channel of channels) {
       const channelLabel = channel.name || 'channel';
-      log.info(`[${completed + 1}/${channels.length}] starting scan of #${channelLabel} (${channel.id})`);
+      log.debug(`[${completed + 1}/${channels.length}] starting scan of #${channelLabel}`, {
+        channelId: channel.id,
+      });
       if (!('messages' in channel) || typeof channel.messages.fetch !== 'function') {
-        log.warn(`Skipping channel ${channelLabel} (ID: ${channel.id}) - messages.fetch unavailable`);
+        log.warn('Skipping channel: messages.fetch unavailable', {
+          channelId: channel.id,
+          channelName: channelLabel,
+        });
         continue;
       }
 
@@ -82,8 +92,12 @@ export class InactiveUserService {
           if (messages.size === 0) break;
 
           messagesFromThisChannel += messages.size;
-          const elapsed = ((Date.now() - channelStart) / 1000).toFixed(1);
-          log.info(`  [${channel.name}] page fetched — ${messagesFromThisChannel} msgs so far, ${elapsed}s in this channel`);
+          log.debug('Channel page fetched', {
+            channelId: channel.id,
+            channelName: channelLabel,
+            messagesFetched: messagesFromThisChannel,
+            elapsedMs: Date.now() - channelStart,
+          });
           for (const msg of messages.values()) {
             if (!msg.author.bot && msg.createdAt >= cutoffDate) {
               activeUsers.add(msg.author.id);
@@ -94,27 +108,39 @@ export class InactiveUserService {
           if (!oldestMessage || messages.size < 100) break;
           // Cutoff reached: everything older than this is irrelevant, stop paging.
           if (oldestMessage.createdAt < cutoffDate) {
-            log.info(`  [${channel.name}] reached cutoff (oldest msg ${oldestMessage.createdAt.toISOString()}); stopping here`);
+            log.debug('Channel reached the scan cutoff; stopping pagination', {
+              channelId: channel.id,
+              channelName: channelLabel,
+              oldestMessageAt: oldestMessage.createdAt.toISOString(),
+            });
             break;
           }
           lastId = oldestMessage.id;
           // Brief pause between pages to stay well under the per-endpoint rate limit.
           await new Promise((r) => setTimeout(r, 250));
         }
-        const totalElapsed = ((Date.now() - channelStart) / 1000).toFixed(1);
-        log.info(`✅ channel ${channel.name || channel.id} done — ${messagesFromThisChannel} messages in ${totalElapsed}s`);
+        log.debug('Channel scan finished', {
+          channelId: channel.id,
+          channelName: channelLabel,
+          messageCount: messagesFromThisChannel,
+          elapsedMs: Date.now() - channelStart,
+        });
       } catch (err) {
-        log.error(`Error reading history for channel ${channel.name || channel.id}:`, err);
+        log.error('Error reading channel history', {
+          channelId: channel.id,
+          channelName: channelLabel,
+          err,
+        });
       }
 
       completed++;
-      onProgress?.(completed, channels.length, channel.name || 'channel');
+      onProgress?.(completed, channels.length, channelLabel);
     }
 
-    log.info(`Unique users active within the last period: ${activeUsers.size}`);
+    log.debug('Unique users active within the last year', { activeUserCount: activeUsers.size });
 
     const members = await guild.members.fetch();
-    log.info(`Total members in guild: ${members.size}`);
+    log.debug('Guild members fetched', { guildId: guild.id, memberCount: members.size });
 
     const inactiveUsers: UserRecord[] = [];
     for (const member of members.values()) {
@@ -128,8 +154,15 @@ export class InactiveUserService {
       }
     }
 
-    log.info(`Dry-run scan complete: ${inactiveUsers.length} inactive, results in ${dataPath('inactive_users.json')}`);
-    fs.writeFileSync(dataPath('inactive_users.json'), JSON.stringify(inactiveUsers, null, 2));
+    const resultsFile = dataPath('inactive_users.json');
+    log.info('Dry-run scan complete', {
+      guildId: guild.id,
+      channelCount: channels.length,
+      inactiveCount: inactiveUsers.length,
+      elapsedMs: Date.now() - scanStartedAt,
+      resultsFile,
+    });
+    fs.writeFileSync(resultsFile, JSON.stringify(inactiveUsers, null, 2));
     return inactiveUsers;
   }
 
@@ -149,7 +182,9 @@ export class InactiveUserService {
    */
   static getInactiveUsers(): UserRecord[] {
     if (!fs.existsSync(dataPath('inactive_users.json'))) {
-      log.warn("Inactive users data file does not exist. Please run the scan first.");
+      log.warn('Inactive users data file does not exist; run the scan first', {
+        file: dataPath('inactive_users.json'),
+      });
       return [];
     }
 
@@ -335,16 +370,19 @@ export class InactiveUserService {
     }
 
     if (whitelistOverrides.length) {
-      log.warn(
-        `Blacklist overrides ${whitelistOverrides.length} whitelist entr` +
-        `${whitelistOverrides.length === 1 ? 'y' : 'ies'}: ${whitelistOverrides.join(', ')}`
-      );
+      log.warn('Blacklist overrides whitelist entries', {
+        guildId: guild.id,
+        count: whitelistOverrides.length,
+        entries: whitelistOverrides,
+      });
     }
 
-    log.info(
-      `Purging ${targets.length} users ` +
-      `(${blacklisted.length} blacklisted, ${skippedWhitelisted.length} whitelisted skipped)...`
-    );
+    log.info('Purge started', {
+      guildId: guild.id,
+      targetCount: targets.length,
+      blacklistedCount: blacklisted.length,
+      whitelistedSkippedCount: skippedWhitelisted.length,
+    });
 
     const kicked: KickOutcome[] = [];
     const failed: KickOutcome[] = [];
@@ -379,7 +417,11 @@ export class InactiveUserService {
           const label = await InactiveUserService.describeMember(guild, user)
             .catch(() => user.username);
           skippedUnkickable.push(`${label} (${user.id}) — is the bot itself`);
-          log.error(`Refusing to kick ${user.id}: it is this bot. Skipped.`);
+          log.warn('Refusing to kick the bot itself; skipped', {
+            guildId: guild.id,
+            userId: user.id,
+            username: label,
+          });
           continue;
         }
 
@@ -388,7 +430,11 @@ export class InactiveUserService {
 
           if (member.user.bot) {
             skippedUnkickable.push(`${member.user.username} (${user.id}) — is a bot`);
-            log.warn(`Skipping ${member.user.username} (${user.id}): bot accounts are not purge targets.`);
+            log.warn('Skipping bot account; bots are not purge targets', {
+              guildId: guild.id,
+              userId: user.id,
+              username: member.user.username,
+            });
             continue;
           }
 
@@ -403,21 +449,44 @@ export class InactiveUserService {
           await member.kick(PURGE_REASON);
           outcome.status = 'kicked';
           kicked.push(outcome);
-          log.info(`Kicked ${outcome.username} (${user.id})`);
+          log.info('Kicked member', {
+            guildId: guild.id,
+            userId: user.id,
+            username: outcome.username,
+          });
         } catch (err) {
           outcome.error = err instanceof Error ? err.message : String(err);
           failed.push(outcome);
-          log.error(`Failed to kick ${outcome.username} (${user.id}):`, outcome.error);
+          log.error('Failed to kick member', {
+            guildId: guild.id,
+            userId: user.id,
+            username: outcome.username,
+            err,
+          });
         }
 
         await sleep(KICK_INTERVAL_MS);
       }
     } finally {
       // Always persist what happened, even if the run was interrupted.
-      fs.writeFileSync(dataPath('purge_results.json'), JSON.stringify(buildResult(), null, 2));
-      log.info(`Purge results written to ${dataPath('purge_results.json')}`);
+      const resultsFile = dataPath('purge_results.json');
+      fs.writeFileSync(resultsFile, JSON.stringify(buildResult(), null, 2));
+      log.info('Purge results written', {
+        file: resultsFile,
+        kickedCount: kicked.length,
+        failedCount: failed.length,
+        skippedCount: skippedUnkickable.length,
+      });
     }
 
-    return buildResult();
+    const result = buildResult();
+    log.info('Purge complete', {
+      guildId: guild.id,
+      targetCount: result.totalTargets,
+      kickedCount: result.kicked.length,
+      failedCount: result.failed.length,
+      skippedCount: result.skippedUnkickable.length,
+    });
+    return result;
   }
 }

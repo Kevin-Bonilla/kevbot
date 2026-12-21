@@ -1,47 +1,36 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
-import { log, logTarget } from '../../src/logging/logger';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createLogger, log, logTarget } from '../../src/logging/logger';
 
 /**
- * Tests for the JSON file format (LOG_FORMAT=json) and logTarget().
+ * Tests for the always-JSON-Lines log file and logTarget().
  *
- * JSON is the optional local structured-log mode, so the properties asserted
- * here are load-bearing rather than cosmetic:
+ * The file is the structured copy, so these properties are load-bearing:
+ *   - one JSON object per line, even for an Error with a multi-line stack
+ *   - envelope fields plus optional scope and fields
+ *   - fields are sanitized: Errors (with cause/code/stack), bigint, Date,
+ *     circular references, and hostile getters cannot make serialization throw
+ *   - LOG_LEVEL is applied before any of that work
  *
- *   - one JSON object per line (a raw newline splits a record in two)
- *   - a `level` field to filter on with local tools
- *   - an Error's stack escaped INTO the record instead of spanning lines
- *   - the console copy staying text, because journald is read by people
- *
- * The text-format behaviour is pinned by logger.test.ts; this file covers the
- * JSON mode.
+ * Console text is pinned by logger.test.ts.
  */
 
 let tempDir: string;
 let logFile: string;
 const savedEnv = { ...process.env };
 
-let debugSpy: ReturnType<typeof vi.spyOn>;
-let logSpy: ReturnType<typeof vi.spyOn>;
-let warnSpy: ReturnType<typeof vi.spyOn>;
-let errorSpy: ReturnType<typeof vi.spyOn>;
-
 beforeEach(() => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kevbot-json-'));
   logFile = path.join(tempDir, 'kevbot.log');
-  process.env = {
-    ...savedEnv,
-    LOG_FILE: logFile,
-    LOG_LEVEL: 'debug',
-    LOG_FORMAT: 'json',
-  };
+  process.env = { ...savedEnv, LOG_FILE: logFile, LOG_LEVEL: 'debug' };
 
-  debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
-  logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-  warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-  errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  // Quiet the console copy; these assertions read the JSON file.
+  vi.spyOn(console, 'debug').mockImplementation(() => {});
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
 afterEach(() => {
@@ -61,111 +50,284 @@ function record(index = 0): Record<string, any> {
   return JSON.parse(line);
 }
 
-describe('json file format', () => {
-  it('writes one JSON object per line with the expected structured fields', () => {
+describe('JSON Lines file', () => {
+  it('writes one JSON object per line with the envelope fields', () => {
     log.info('hello');
-    const entries = lines();
-    expect(entries).toHaveLength(1);
+
+    const all = lines();
+    expect(all).toHaveLength(1);
 
     const rec = record();
-    expect(rec.time).toMatch(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/);
-    expect(rec.level).toBe('info');
-    expect(rec.service).toBe('kevbot');
-    expect(rec.pid).toBe(process.pid);
-    expect(typeof rec.host).toBe('string');
-    expect(rec.msg).toBe('hello');
+    expect(rec).toEqual({
+      time: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/),
+      level: 'info',
+      service: 'kevbot',
+      host: expect.any(String),
+      pid: process.pid,
+      msg: 'hello',
+    });
+    expect(rec.host.length).toBeGreaterThan(0);
   });
 
-  it('keeps the console copy as text even in json mode', () => {
-    // journalctl is read by humans; only the file is machine-parsed.
-    log.info('hello');
-    expect(logSpy.mock.calls[0][0]).toMatch(/^\[[^\]]+\] \[INFO \] hello$/);
+  it('writes one record per call and does not flatten fields into msg', () => {
+    log.info('one');
+    log.info('two', { id: '123' });
+
+    const all = lines();
+    expect(all).toHaveLength(2);
+    expect(all.every((line) => line.startsWith('{') && line.endsWith('}'))).toBe(true);
+    expect(record(0)).toMatchObject({ msg: 'one' });
+    expect(record(0)).not.toHaveProperty('fields');
+    expect(record(1)).toMatchObject({ msg: 'two', fields: { id: '123' } });
+    expect(record(1).msg).toBe('two');
   });
 
-  it('flattens extra arguments into msg', () => {
-    log.info('kick', { id: '123' });
-    expect(record().msg).toContain('123');
-  });
-
-  it('turns an Error into structured fields in a single line', () => {
+  it('keeps an Error stack inside a single JSON line', () => {
     const err = new Error('boom');
-    err.stack = 'Error: boom\n    at foo';
+    err.stack = 'Error: boom\n    at purge (/app/src/commands/purge.ts:10:5)';
 
-    log.error('Command failed:', err);
+    log.error('Purge failed', { guildId: '1', err });
 
-    // One line, not one line per stack frame.
-    expect(lines()).toHaveLength(1);
+    const all = lines();
+    expect(all).toHaveLength(1);
 
     const rec = record();
     expect(rec.level).toBe('error');
-    expect(rec.msg).toBe('Command failed:');
-    expect(rec.error).toMatchObject({ name: 'Error', message: 'boom' });
-    // The stack survives, escaped inside the JSON string.
-    expect(rec.error.stack).toContain('at foo');
-    expect(rec.error.stack).toContain('\n');
+    expect(rec.msg).toBe('Purge failed');
+    expect(rec.fields).toEqual({
+      guildId: '1',
+      err: {
+        name: 'Error',
+        message: 'boom',
+        stack: 'Error: boom\n    at purge (/app/src/commands/purge.ts:10:5)',
+      },
+    });
+
+    // The raw file has exactly one newline, the record terminator: the stack's
+    // newline is escaped inside the JSON string, so the entry stays one line.
+    expect(fs.readFileSync(logFile, 'utf8').match(/\n/g)).toHaveLength(1);
+  });
+});
+
+describe('scope', () => {
+  it('adds a trimmed scope to each record and omits it when empty', () => {
+    const purge = createLogger('  purge  ');
+    purge.info('scoped');
+    log.info('root');
+    createLogger('   ').info('blank');
+
+    expect(record(0)).toMatchObject({ scope: 'purge', msg: 'scoped' });
+    expect(record(1)).not.toHaveProperty('scope');
+    expect(record(2)).not.toHaveProperty('scope');
   });
 
-  it('uses the message as msg for a lone Error', () => {
-    log.error(new Error('boom'));
+  it('keeps the scope on warn and error records next to fields', () => {
+    createLogger('deploy').warn('warned', { guildId: '1' });
+    createLogger('deploy').error('failed', { guildId: '1', err: new Error('boom') });
+
+    expect(record(0)).toMatchObject({
+      level: 'warn',
+      scope: 'deploy',
+      msg: 'warned',
+      fields: { guildId: '1' },
+    });
+    expect(record(1)).toMatchObject({ level: 'error', scope: 'deploy' });
+    expect(record(1).fields.err).toMatchObject({ name: 'Error', message: 'boom' });
+  });
+});
+
+describe('field sanitization', () => {
+  it('keeps nested objects and arrays intact', () => {
+    log.info('nested', {
+      guildId: '1',
+      meta: { retries: 2, tags: ['a', 'b'], ok: true },
+      cutoff: null,
+    });
+
+    expect(record().fields).toEqual({
+      guildId: '1',
+      meta: { retries: 2, tags: ['a', 'b'], ok: true },
+      cutoff: null,
+    });
+  });
+
+  it('omits fields when none are given, empty, or all undefined', () => {
+    log.info('none');
+    log.info('empty', {});
+    log.info('undefined value', { a: undefined });
+
+    expect(record(0)).not.toHaveProperty('fields');
+    expect(record(1)).not.toHaveProperty('fields');
+    expect(record(2)).not.toHaveProperty('fields');
+  });
+
+  it('serializes bigint as a string and other unusual numbers without throwing', () => {
+    log.info('numbers', { big: 42n, nested: { big: 7n }, nan: Number.NaN, inf: Infinity });
+
+    const fields = record().fields;
+    expect(fields.big).toBe('42');
+    expect(fields.nested.big).toBe('7');
+    expect(fields.nan).toBe('NaN');
+    expect(fields.inf).toBe('Infinity');
+  });
+
+  it('turns circular references into a placeholder and keeps shared non-circular values', () => {
+    const shared = { id: 'shared' };
+    const cyclic: Record<string, unknown> = { name: 'loop' };
+    cyclic.self = cyclic;
+    const cyclicArray: unknown[] = [];
+    cyclicArray.push(cyclicArray);
+
+    log.info('cycles', { cyclic, first: shared, second: shared, cyclicArray });
+
+    const fields = record().fields;
+    expect(fields.cyclic).toEqual({ name: 'loop', self: '[Circular]' });
+    expect(fields.first).toEqual({ id: 'shared' });
+    expect(fields.second).toEqual({ id: 'shared' });
+    expect(fields.cyclicArray).toEqual(['[Circular]']);
+  });
+
+  it('serializes Date values as ISO strings', () => {
+    log.info('date', { at: new Date('2026-11-04T19:58:13.123Z') });
+    expect(record().fields.at).toBe('2026-11-04T19:58:13.123Z');
+  });
+
+  it('never throws on throwing getters, toJSON, or function values', () => {
+    const hostile = {
+      get boom(): string {
+        throw new Error('getter exploded');
+      },
+      toJSON(): string {
+        throw new Error('toJSON exploded');
+      },
+    };
+
+    expect(() => log.info('hostile', hostile)).not.toThrow();
+
     const rec = record();
-    expect(rec.msg).toBe('boom');
-    expect(rec.error.message).toBe('boom');
+    expect(rec.fields.boom).toBe('[Unreadable]');
+    expect(rec.fields.toJSON).toBe('[Function: toJSON]');
+  });
+});
+
+describe('Error values', () => {
+  it('keeps an errno-style code and omits code when absent', () => {
+    const coded = Object.assign(new Error('nope'), { code: 'EACCES' });
+    log.error('coded', { err: coded });
+    log.error('plain', { err: new Error('plain') });
+
+    expect(record(0).fields.err.code).toBe('EACCES');
+    expect(record(1).fields.err).not.toHaveProperty('code');
   });
 
-  it('preserves errno codes, and omits the key when there is none', () => {
-    const withCode = Object.assign(new Error('nope'), { code: 'EACCES' });
-    log.error('file:', withCode);
-    expect(record().error.code).toBe('EACCES');
+  it('follows the cause chain recursively', () => {
+    const root = Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    const mid = new Error('write failed', { cause: root });
+    const top = new Error('command failed', { cause: mid });
 
-    log.error('plain:', new Error('plain'));
-    expect(record(1).error).not.toHaveProperty('code');
+    log.error('chain', { err: top });
+
+    const err = record().fields.err;
+    expect(err).toMatchObject({ name: 'Error', message: 'command failed' });
+    expect(err.cause).toMatchObject({ name: 'Error', message: 'write failed' });
+    expect(err.cause.cause).toMatchObject({ name: 'Error', message: 'disk full', code: 'ENOSPC' });
+    expect(err.cause.cause.stack).toContain('disk full');
   });
 
-  it('falls back to text for an unrecognized LOG_FORMAT', () => {
-    process.env.LOG_FORMAT = 'yaml';
-    log.info('fallback');
-    expect(lines()[0]).toMatch(/^\[[^\]]+\] \[INFO \] fallback$/);
+  it('guards a circular cause chain', () => {
+    const err = new Error('loop');
+    err.cause = err;
+
+    log.error('cycle', { err });
+
+    expect(lines()).toHaveLength(1);
+    expect(record().fields.err.cause).toBe('[Circular]');
   });
 
-  it('accepts LOG_FORMAT in any case', () => {
-    process.env.LOG_FORMAT = '  JSON ';
-    log.info('shouty');
-    expect(record().msg).toBe('shouty');
+  it('serializes Errors nested inside context objects', () => {
+    const nestedErr = new Error('nested');
+    nestedErr.stack = 'Error: nested\n    at bar';
+
+    log.error('nested', { context: { operation: 'scan', err: nestedErr } });
+
+    expect(record().fields.context).toEqual({
+      operation: 'scan',
+      err: { name: 'Error', message: 'nested', stack: 'Error: nested\n    at bar' },
+    });
   });
 
-  it('applies LOG_LEVEL before serializing', () => {
+  it('keeps a custom error name and omits a deleted stack', () => {
+    const custom = new Error('custom');
+    custom.name = 'KevbotError';
+    custom.stack = 'KevbotError: custom\n    at qux';
+    log.error('custom', { err: custom });
+
+    const bare = new Error('bare');
+    delete bare.stack;
+    log.error('bare', { err: bare });
+
+    expect(record(0).fields.err).toEqual({
+      name: 'KevbotError',
+      message: 'custom',
+      stack: 'KevbotError: custom\n    at qux',
+    });
+    expect(record(1).fields.err).toEqual({ name: 'Error', message: 'bare' });
+  });
+});
+
+describe('level filtering', () => {
+  it('applies LOG_LEVEL before writing JSON', () => {
     process.env.LOG_LEVEL = 'warn';
+
     log.info('dropped');
     expect(lines()).toHaveLength(0);
 
     log.warn('kept');
-    expect(record().level).toBe('warn');
+    log.error('kept too');
+
+    expect(lines()).toHaveLength(2);
+    expect(record(0)).toMatchObject({ level: 'warn', msg: 'kept' });
+    expect(record(1)).toMatchObject({ level: 'error', msg: 'kept too' });
+  });
+
+  it('reads LOG_LEVEL lazily between calls', () => {
+    process.env.LOG_LEVEL = 'error';
+    log.warn('dropped');
+
+    process.env.LOG_LEVEL = 'debug';
+    log.debug('kept');
+
+    expect(lines()).toHaveLength(1);
+    expect(record()).toMatchObject({ level: 'debug', msg: 'kept' });
   });
 });
 
 describe('logTarget', () => {
-  it('reports the effective level, format, and file', () => {
+  it('reports the effective level and absolute log file', () => {
     process.env.LOG_LEVEL = 'warn';
-    process.env.LOG_FORMAT = 'json';
-    expect(logTarget()).toEqual({ level: 'warn', format: 'json', file: logFile });
+
+    expect(logTarget()).toEqual({ level: 'warn', file: logFile });
   });
 
   it('resolves a relative LOG_FILE to an absolute path', () => {
-    // The startup line has to name the real file on disk; a literal relative
-    // path would be unhelpful when tracking down that file on the host.
     process.env.LOG_FILE = 'logs/relative.log';
+
     const target = logTarget();
     expect(path.isAbsolute(target.file)).toBe(true);
     expect(target.file).toBe(path.resolve('logs/relative.log'));
   });
 
-  it('defaults to text when LOG_FORMAT is unset', () => {
-    delete process.env.LOG_FORMAT;
-    expect(logTarget().format).toBe('text');
+  it('defaults to <project>/logs/kevbot.log resolved from the module directory', () => {
+    delete process.env.LOG_FILE;
+
+    expect(logTarget().file).toBe(path.resolve(__dirname, '../../logs/kevbot.log'));
   });
 
-  it('falls back to info for an unknown LOG_LEVEL', () => {
+  it('falls back to info for an unknown level and reads env lazily', () => {
     process.env.LOG_LEVEL = 'loud';
     expect(logTarget().level).toBe('info');
+
+    process.env.LOG_LEVEL = '  ERROR ';
+    expect(logTarget().level).toBe('error');
   });
 });
