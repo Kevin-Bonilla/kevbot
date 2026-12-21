@@ -82,9 +82,19 @@ logind or reboot on its own. Keep the MacBook on the charger.
 
 ### Deploy
 
-Deploying is a deliberate manual LAN-SSH action. Merging to `main` does not
-deploy anything, and GitHub-hosted Actions cannot reach the home-LAN address,
-so the repo has no deploy workflow.
+Deploying is deliberate. Merging to `main` does not deploy anything. Use either
+the manual **Deploy** workflow or the LAN SSH command.
+
+From GitHub, open **Actions → Deploy → Run workflow**, select `main`, and type
+`DEPLOY` in the confirmation field. The workflow runs `deploy/setup-vm.sh` on the
+MacBook's self-hosted runner, labelled `kevbot`; GitHub-hosted runners cannot
+reach the home-LAN address. With the `gh` CLI the same dispatch is:
+
+```bash
+gh workflow run deploy.yml --ref main -f confirm=DEPLOY
+```
+
+From another machine on the LAN, run the same script over SSH:
 
 ```bash
 ssh kevdev@192.168.50.211 'cd /opt/kevbot && bash deploy/setup-vm.sh'
@@ -109,6 +119,8 @@ A fresh host needs:
   (mode 0440) containing `kevdev ALL=(ALL) NOPASSWD:ALL`;
 - Docker Engine and git installed, and `kevdev` in the `docker` group (log in
   again for that to take effect);
+- the self-hosted GitHub Actions runner, installed as described in
+  [Deploy runner](#deploy-runner);
 - the host-only secrets and data copied over by hand (see below).
 
 `deploy/setup-vm.sh` is idempotent. It creates `data/` and `logs/`, runs
@@ -125,6 +137,40 @@ Secrets and the user lists are gitignored, so they exist only on the host:
 `data/blacklisted_users.json`. Copy them onto a new machine by hand. The
 death-counter database (`data/kevbot.db`) is also host-only state. Back it up
 with the lists, since it holds the only copy of the counts.
+
+### Deploy runner
+
+The `Deploy` workflow targets a repo-level self-hosted runner named
+`kevbot-macbook` with the custom label `kevbot`. It runs as `kevdev` from
+`/opt/actions-runner` under the enabled systemd unit
+`actions.runner.Kevin-Bonilla-kevbot.kevbot-macbook.service`. Check it with
+`systemctl status actions.runner.Kevin-Bonilla-kevbot.kevbot-macbook.service`,
+or **Settings → Actions → Runners** on GitHub.
+
+To replace the runner on a fresh host:
+
+1. Download the latest Linux x64 `actions/runner` release from
+   <https://github.com/actions/runner/releases> and extract it into
+   `/opt/actions-runner`.
+2. On Ubuntu 26.10 install `libssl3t64`. The runner's .NET 8 runtime needs
+   `libssl.so.3` alongside the system's `libssl4`.
+3. Create a registration token at **Settings → Actions → Runners → New
+   self-hosted runner**, then register it and install the service:
+
+   ```bash
+   cd /opt/actions-runner
+   ./config.sh --unattended --url https://github.com/Kevin-Bonilla/kevbot \
+     --token <registration-token> --name kevbot-macbook --labels kevbot \
+     --work _work --replace
+   sudo ./svc.sh install kevdev
+   sudo ./svc.sh start
+   ```
+
+4. Confirm the runner shows as online under **Settings → Actions → Runners**.
+
+Because the repository is public, keep fork workflow approval restricted and do
+not approve untrusted workflow runs while the runner is online. The deploy job
+is main-only and manual; it never runs on `pull_request` or `push`.
 
 ### Deploy announcements
 
