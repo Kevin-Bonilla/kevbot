@@ -217,6 +217,39 @@ describe('startHeartbeat', () => {
     heartbeat.stop();
   });
 
+  it('redacts the URL and host from a fetch failure and keeps only the summary', async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit): Promise<Response> => {
+      const error = new TypeError(`request to ${HEARTBEAT_URL} failed`);
+      error.cause = Object.assign(
+        new Error(`connect ECONNREFUSED ${HEARTBEAT_HOST}:443`),
+        { code: 'ECONNREFUSED' }
+      );
+      throw error;
+    });
+
+    const heartbeat = startHeartbeat(
+      { isReady: () => true },
+      { intervalMs: INTERVAL_MS, fetchImpl: fetchImpl as unknown as typeof fetch }
+    );
+
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS);
+
+    const record = records()[0];
+    expect(record.fields.err).toEqual({
+      name: 'TypeError',
+      message: 'request to [redacted] failed',
+      code: 'ECONNREFUSED',
+    });
+    expect(record.fields.err).not.toHaveProperty('stack');
+    expect(record.fields.err).not.toHaveProperty('cause');
+    const output = logOutput();
+    expect(output).not.toContain(HEARTBEAT_URL);
+    expect(output).not.toContain(HEARTBEAT_HOST);
+    expect(output).not.toContain(HEARTBEAT_PATH);
+
+    heartbeat.stop();
+  });
+
   it('warns instead of rejecting when isReady() throws', async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => okResponse());
 

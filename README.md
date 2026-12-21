@@ -287,8 +287,10 @@ after a full interval, so a crash loop that never stays ready does not look
 healthy. Missed pings cover a crashed bot, a hung process, a bad token that
 never reaches ready, a crash loop, and the MacBook losing power or network.
 The ping carries no log content and no Discord data. The URL is a secret;
-anyone who has it can fake liveness. When `HEARTBEAT_URL` is blank, a debug
-line records that the heartbeat is disabled; an invalid URL logs a warning.
+anyone who has it can fake liveness, so the bot never logs it. A failed ping
+logs the HTTP status or a redacted error summary. When `HEARTBEAT_URL` is
+blank, a debug line records that the heartbeat is disabled; an invalid URL
+logs a warning.
 
 The unit's `StartLimitBurst=5` and `StartLimitIntervalSec=300` in `[Unit]`
 stop a crash loop from restarting forever. Error-level alerts to Discord are

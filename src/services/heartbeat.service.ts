@@ -22,7 +22,8 @@ const PING_TIMEOUT_MS = 5000;
  *   - A tick only pings when the gateway is ready; a bot alive but deaf is not
  *     healthy, so the pings stop and the external check alerts.
  *   - The URL is a secret (anyone who has it can fake liveness). It is never
- *     logged, not even its path or UUID; only the HTTP status or the error is.
+ *     logged, not even its path or UUID; a failed ping logs the HTTP status or
+ *     a redacted error summary (name, message, code).
  *   - The timer is unref'd, so it cannot by itself keep the process alive, and
  *     stop() clears it for a clean shutdown.
  *
@@ -39,7 +40,8 @@ export function startHeartbeat(
     return { stop() {} };
   }
 
-  if (!isHttpUrl(url)) {
+  const target = parseHttpUrl(url);
+  if (!target) {
     // Deliberately not the URL: a malformed value can still be a real ping URL
     // with a typo, and the log is readable by anyone with journal access.
     log.warn('Heartbeat disabled; HEARTBEAT_URL is not an http(s) URL');
@@ -68,8 +70,10 @@ export function startHeartbeat(
       }
     } catch (err) {
       // Network failure, timeout, or a throwing isReady(): still just a failed
-      // ping. It must never reject and become an unhandled rejection.
-      log.warn('Heartbeat ping failed', { err });
+      // ping. It must never reject and become an unhandled rejection. A fetch
+      // error's cause names the target host and port, so log a redacted summary
+      // instead of the raw Error.
+      log.warn('Heartbeat ping failed', { err: describeError(err, target) });
     }
   };
 
@@ -85,12 +89,54 @@ export function startHeartbeat(
   };
 }
 
-/** True only for an absolute http(s) URL; anything else cannot be a ping URL. */
-function isHttpUrl(value: string): boolean {
+/** The parsed URL when it is an absolute http(s) URL, otherwise null. */
+function parseHttpUrl(value: string): URL | null {
   try {
-    const protocol = new URL(value).protocol;
-    return protocol === 'http:' || protocol === 'https:';
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/**
+ * A short error summary that cannot leak the ping URL. Drops the stack and
+ * cause (a fetch cause includes the target host) and redacts the URL and host
+ * from any message, in case a library error quotes them.
+ */
+function describeError(err: unknown, target: URL): { name?: string; message?: string; code?: string } {
+  try {
+    if (!(err instanceof Error)) {
+      return { message: redact(String(err), target) };
+    }
+
+    const cause = (err as { cause?: unknown }).cause;
+    const code = extractStringCode(cause) ?? extractStringCode(err);
+    const summary: { name?: string; message?: string; code?: string } = {
+      name: err.name,
+      message: redact(err.message, target),
+    };
+    if (code) summary.code = code;
+    return summary;
+  } catch {
+    return { message: '[unprintable error]' };
+  }
+}
+
+function extractStringCode(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  try {
+    const code = (value as { code?: unknown }).code;
+    return typeof code === 'string' ? code : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function redact(value: string, target: URL): string {
+  let out = value;
+  for (const secret of [target.href, target.host, target.pathname]) {
+    if (secret.length > 1 && out.includes(secret)) out = out.split(secret).join('[redacted]');
+  }
+  return out;
 }
