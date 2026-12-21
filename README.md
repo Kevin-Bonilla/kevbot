@@ -299,9 +299,9 @@ show why.
 
 Logs stay on the host. The accepted risk is that a disk failure or a lost
 MacBook loses every log line and the bot's state with it. Healthchecks sees
-only ping timestamps. If off-host shipping returns, tail the JSONL file or
-forward the journal with an external agent, and keep credentials out of the
-bot; the file is already structured for it.
+only the ping requests, not the logs. If off-host shipping returns, tail the
+JSONL file or forward the journal with an external agent, and keep credentials
+out of the bot; the file is already structured for it.
 
 ## Environment
 Copy `.env.example` to `.env`. Key variables:
