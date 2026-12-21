@@ -11,7 +11,7 @@
  *   - a channel ID is not a secret, and the repo is the deployment artifact;
  *   - an empty or misspelled env value would either drop the restriction
  *     (fail open — wrong for the purge) or lock the commands out, and neither
- *     is visible until someone tries a command on the VM;
+ *     is visible until someone tries a command on the host;
  *   - the IDs are stable. Re-creating a channel and updating the pin is a
  *     deliberate, reviewable change, and tests/commands/registration.test.ts
  *     pins the literal so a silent edit fails CI.

@@ -11,7 +11,7 @@ import type { SlashCommand } from '../types';
  * is the fallback for the (rare) call before the client is ready.
  *
  * The commit comes from KEVBOT_COMMIT, stamped into the image by
- * deploy/setup-vm.sh. It says which build is running without SSHing to the VM
+ * deploy/setup-vm.sh. It says which build is running without SSHing to the host
  * and running `git -C /opt/kevbot rev-parse HEAD`, which may not even match the
  * image if a build was never restarted.
  */

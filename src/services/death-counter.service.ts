@@ -13,7 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
  *
  * The database uses Node's built-in `node:sqlite` (unflagged since Node
  * 22.13, still marked experimental) so there is no native module to compile in
- * the alpine image and no database server to run on the OCI VM. One file,
+ * the alpine image and no database server to run on the host. One file,
  * `data/kevbot.db`, lives on the same volume as the rest of the bot's state.
  *
  * The data directory is overridable (KEVBOT_DATA_DIR) for the same reason as
