@@ -17,10 +17,4 @@ data/kevbot.db*
 data/deploy-pending.json
 data/deploy-pending.json.tmp
 
-# Terraform (deploy/tf): state files carry resource identifiers and are
-# machine-specific. Never commit them; .terraform.lock.hcl SHOULD be committed.
-deploy/tf/.terraform/
-*.tfstate
-*.tfstate.*
-*.tfplan
 crash.log

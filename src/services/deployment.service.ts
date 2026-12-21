@@ -7,7 +7,7 @@ import { log } from '../logging/logger';
 /**
  * Deployment announcements.
  *
- * A deploy on the VM is `git pull` + `docker build` + `systemctl restart`: the
+ * A deploy on the host is `git pull` + `docker build` + `systemctl restart`: the
  * running container gets SIGTERM (`docker stop -t 30`) and a fresh process
  * comes up seconds later. So the only chance to say "I'm going down" is the
  * shutdown handler, and the only way to tell "I came back from a deploy" from
@@ -24,12 +24,12 @@ import { log } from '../logging/logger';
  *   - A crash or a dev restart leaves no marker, so it stays quiet instead of
  *     posting "awake" on every crash-loop attempt (RestartSec=10 would make
  *     that five messages in under a minute).
- *   - A stale marker is ignored. A deploy that never came back, or a VM that
+ *   - A stale marker is ignored. A deploy that never came back, or a host that
  *     was off for a day, must not announce a restart as if it just happened.
  *   - Announcements are production-only. `npm run dev` restarts the child on
  *     every save (tsx watch uses SIGTERM), and posting to the real channel on
  *     each edit would be noise. The image sets NODE_ENV=production, which is
- *     what the VM runs.
+ *     what the host runs.
  *   - Neither exported function ever throws. announceGoingDown() runs inside
  *     the shutdown path, where an exception would skip client.destroy() and
  *     leave the gateway to be SIGKILLed by Docker instead of closed cleanly.
@@ -80,7 +80,7 @@ export function deploymentMarkerPath(): string {
 }
 
 /**
- * True on the VM, false under `npm run dev` / tests.
+ * True on the host, false under `npm run dev` / tests.
  *
  * NODE_ENV=production is baked into the runtime image (see Dockerfile), so this
  * needs no extra configuration and cannot be forgotten in .env.

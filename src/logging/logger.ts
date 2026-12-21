@@ -16,12 +16,11 @@ import util from 'node:util';
  * Config is read lazily on every call: dotenv may be loaded after this
  * module is imported, and tests may change it at runtime.
  *
- * Why LOG_FORMAT exists: on the Oracle VM the file is the ingestion source for
- * the OCI Unified Monitoring Agent, which tails it and ships it to OCI Logging.
- * With `json`, each entry is one self-contained JSON object (`time`, `level`,
- * `msg`, ...) so OCI's JSON parser can index the fields and a stack trace stays
- * a single log record instead of a dozen disconnected lines. See
- * deploy/oci-logging/README.md.
+ * LOG_FORMAT=json is an optional local structured-log mode. With `json`, each
+ * entry is one self-contained JSON object (`time`, `level`, `msg`, ...) that
+ * local tools such as `jq` can filter, and a stack trace stays a single log
+ * record instead of a dozen disconnected lines. Nothing ships logs off the
+ * host; the journal and the log file are the only destinations.
  *
  * The console copy is always text, regardless of LOG_FORMAT: journald is read
  * by humans, and `journalctl -u kevbot` should stay legible.
@@ -48,7 +47,7 @@ const CONSOLE_METHODS: Record<LogLevel, (line: string) => void> = {
   error: (l) => console.error(l),
 };
 
-/** Constant field on every JSON record; makes OCI Log Search queries easy. */
+/** Constant field on every JSON record; lets local queries filter by service. */
 const SERVICE_NAME = 'kevbot';
 
 class Logger {
@@ -110,7 +109,7 @@ class Logger {
 
   /**
    * One JSON object per line, no inner newlines (stack traces are escaped),
-   * which is what OCI Logging's JSON parser wants:
+   * so each entry stays one record for local tools such as jq or grep:
    *   {"time":"2026-11-04T19:58:13.123Z","level":"error","service":"kevbot",
    *    "host":"...","pid":42,"msg":"Command purge failed:",
    *    "error":{"name":"KevbotError","message":"...","stack":"..."}}
@@ -171,9 +170,9 @@ class Logger {
 
   private static logFilePath(): string {
     const override = process.env.LOG_FILE;
-    // Resolve overrides: the startup line must name the real file the agent
-    // has to tail, and the container's cwd is /app, so a relative
-    // `logs/kevbot.log` is /app/logs/kevbot.log — not the literal string.
+    // Resolve overrides: the startup line must name the real file on disk,
+    // and the container's cwd is /app, so a relative `logs/kevbot.log` is
+    // /app/logs/kevbot.log, not the literal string.
     if (override && override.trim()) return path.resolve(override.trim());
     return path.resolve(__dirname, '../../logs/kevbot.log');
   }
@@ -205,8 +204,8 @@ export interface LogTarget {
 
 /**
  * The effective logging configuration. Log it once at startup so the journal
- * and the OCI log both record which file the agent is supposed to be tailing —
- * the single most common reason "logs aren't showing up in OCI".
+ * records which file the bot is writing. That is the first thing to check when
+ * a log line cannot be found on the host.
  */
 export function logTarget(): LogTarget {
   return Logger.target();

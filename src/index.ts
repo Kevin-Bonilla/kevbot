@@ -12,11 +12,10 @@ dotenv.config();
 /**
  * Record the effective logging setup before anything else can fail.
  *
- * On the Oracle VM the agent tails exactly this file (via the /app/logs bind
- * mount), so if OCI shows no data, the first question is "is the bot writing
- * where the agent is reading?" — this line answers it from the log itself,
- * even when nobody can SSH in. Keep the format stable-ish: the paths here are
- * the ones the agent configuration must match.
+ * Logs stay on the host, in the systemd journal and the file named here, so
+ * when a line is missing the first question is "is the bot writing where I am
+ * reading?" This line answers it from the log itself. Keep the format
+ * stable-ish: operators grep these fields and paths.
  */
 const logging = logTarget();
 log.info(`Kevbot starting (node ${process.version}, NODE_ENV=${process.env.NODE_ENV ?? 'development'})`);

@@ -43,11 +43,10 @@ workflow and the whitelist/blacklist rules, is in
 
 `/died <name>`, `/deathcounter <name>`, and `/deathleaderboard` are covered in
 the table above. Counts are stored per character in `data/kevbot.db`, a SQLite
-database using
-Node's built-in `node:sqlite`. That means no database server on the VM and no
-native module to compile in the alpine image. The file is created on first use
-and lives in the `data/` volume, so back it up (ideally with the bot stopped)
-along with the other `data/` files.
+database using Node's built-in `node:sqlite`. That means no database server on
+the host and no native module to compile in the alpine image. The file is
+created on first use and lives in the `data/` volume, so back it up (ideally
+with the bot stopped) along with the other `data/` files.
 Node **22.13 or newer** is required for unflagged `node:sqlite`; the
 Dockerfile's `node:22-alpine` satisfies this, and CI verifies the module loads
 in the built image. Node still prints an `ExperimentalWarning` for
@@ -55,21 +54,48 @@ in the built image. Node still prints an `ExperimentalWarning` for
 
 ## Deployment (always-on)
 
-Oracle Always Free VM, Docker + systemd. On the VM:
+Production runs on an old MacBook Pro (`MacBookPro12,1`) on the home LAN, with
+Ubuntu 26.10 (kernel 7.3.0-15-generic, x86_64), Docker 29.10.2, and git
+installed. The hostname is `kevbot` and the deploy user is `kevdev`. The repo
+is at `/opt/kevbot`, state is in `/opt/kevbot/data`, logs are in
+`/opt/kevbot/logs`, and the systemd unit is
+`/etc/systemd/system/kevbot.service`.
+
+The host's LAN IP is `192.168.50.211/24` on Ethernet interface
+`enx00e04c371c48` (DHCP, gateway `192.168.50.1`), so the lease can change. If
+it does, check the router or run `ip -4 -br addr show enx00e04c371c48` at the
+host console and use the new address below. The built-in Wi-Fi interface
+`wlp3s0` is unconfigured and down.
+
+The host stays awake with the lid closed. `/etc/systemd/logind.conf.d/99-lid.conf`
+sets `HandleLidSwitch=ignore`, `HandleLidSwitchExternalPower=ignore`,
+`HandleLidSwitchDocked=ignore`, and `IdleAction=ignore`. The `sleep.target`,
+`suspend.target`, `hibernate.target`, and `hybrid-sleep.target` units are
+masked. Keep the MacBook on the charger.
+
+### Deploy
+
+Deploy from another machine on the same LAN over SSH. GitHub Actions cannot
+reach the home-LAN address, so the repo has no deploy workflow.
 
 ```bash
-bash deploy/setup-vm.sh
+ssh kevdev@192.168.50.211 'cd /opt/kevbot && bash deploy/setup-vm.sh'
 ```
 
-That clones the repo to `/opt/kevbot`, creates `data/` and `logs/`, builds the
-image, installs `deploy/kevbot.service`, and starts the bot with
-`Restart=always`. Operate it with `systemctl status kevbot`,
+`deploy/setup-vm.sh` is idempotent. On first run it clones the repo to
+`/opt/kevbot`, and later runs pull `main`. It creates `data/` and `logs/`,
+builds the image, installs `deploy/kevbot.service`, and starts the bot with
+`Restart=always`. Operate the service with `systemctl status kevbot`,
 `journalctl -u kevbot -f`, and `sudo systemctl restart kevbot`.
 
-Secrets and the user lists are gitignored, so they exist only on the VM:
+On a fresh host, the first run stops after copying `.env.example` to
+`/opt/kevbot/.env`. Fill in `DISCORD_TOKEN` and the purge role, then run the
+same command again.
+
+Secrets and the user lists are gitignored, so they exist only on the host:
 `.env` (token, purge role), `data/whitelisted_users.json`, and
 `data/blacklisted_users.json`. Copy them onto a new machine by hand. The
-death-counter database (`data/kevbot.db`) is also VM-only state — back it up
+death-counter database (`data/kevbot.db`) is also host-only state. Back it up
 with the lists, since it holds the only copy of the counts.
 
 ### Deploy announcements
@@ -98,22 +124,15 @@ The bot handles `SIGTERM`/`SIGINT` for a clean gateway shutdown, and logs
 disconnects and unhandled rejections so a dead connection is visible in the
 journal instead of silent.
 
-### Logging on OCI
+### Logs
 
-Logs live in two places on the VM: the systemd journal (`journalctl -u kevbot`)
-and `/opt/kevbot/logs/kevbot.log` on the host, written through the container's
-`/app/logs` bind mount. To also send them to **OCI Logging** (Console search,
-retention, agent-health alarms), follow
-[deploy/oci-logging/README.md](deploy/oci-logging/README.md). It is a one-time
-setup: enable the Custom Logs Monitoring plugin, create the dynamic
-group/policy, point an agent configuration at `/opt/kevbot/logs/kevbot.log`,
-and set `LOG_FORMAT=json` so the agent can parse the lines. The log group and
-log can be created in the Console or with [`deploy/tf/`](deploy/tf/main.tf).
-Check the chain at any time with:
+Logs stay on the host in two places: the systemd journal
+(`journalctl -u kevbot`) and `/opt/kevbot/logs/kevbot.log`, written through
+the container's `/app/logs` bind mount. Nothing ships logs off the host.
 
-```bash
-sudo bash /opt/kevbot/deploy/oci-logging/check-agent.sh --emit-test
-```
+`LOG_FORMAT=json` writes the log file as one JSON object per line for local
+structured-log tools. The console and journal stay text, and `LOG_FORMAT`
+defaults to `text`.
 
 ## Environment
 Copy `.env.example` to `.env`. Key variables:
@@ -123,9 +142,11 @@ Copy `.env.example` to `.env`. Key variables:
   disabled. `PURGE_ADMIN_IDS` (comma-separated user IDs) authorizes the same
   commands without a role. See `src/services/role-gate.service.ts`.
 - `LOG_LEVEL` — `debug | info | warn | error` (default `info`).
-- `LOG_FILE` — app log file, appended (default `logs/kevbot.log`).
+- `LOG_FILE` — app log file, appended (default `logs/kevbot.log`, which is
+  `/opt/kevbot/logs/kevbot.log` on the host).
 - `LOG_FORMAT` — `text | json`, serialization of the **log file** (default
-  `text`; the console stays text). Set `json` on the VM for OCI Logging.
+  `text`; the console stays text). `json` writes one JSON object per line for
+  local structured-log tools.
 - `KEVBOT_COMMIT` — not a `.env` value: the commit is passed as a Docker build
   arg by `deploy/setup-vm.sh` and shown by `/status` as the running build. It
   is `unknown` for local and CI builds.

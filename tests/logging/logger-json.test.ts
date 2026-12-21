@@ -7,17 +7,16 @@ import { log, logTarget } from '../../src/logging/logger';
 /**
  * Tests for the JSON file format (LOG_FORMAT=json) and logTarget().
  *
- * JSON is the format the OCI Unified Monitoring Agent parses on the VM
- * (see deploy/oci-logging/README.md), so the properties asserted here are
- * load-bearing rather than cosmetic:
+ * JSON is the optional local structured-log mode, so the properties asserted
+ * here are load-bearing rather than cosmetic:
  *
  *   - one JSON object per line (a raw newline splits a record in two)
- *   - a `level` field to filter on in OCI Log Search
+ *   - a `level` field to filter on with local tools
  *   - an Error's stack escaped INTO the record instead of spanning lines
  *   - the console copy staying text, because journald is read by people
  *
  * The text-format behaviour is pinned by logger.test.ts; this file covers the
- * mode that was added for OCI ingestion.
+ * JSON mode.
  */
 
 let tempDir: string;
@@ -63,7 +62,7 @@ function record(index = 0): Record<string, any> {
 }
 
 describe('json file format', () => {
-  it('writes one JSON object per line with the fields OCI indexes', () => {
+  it('writes one JSON object per line with the expected structured fields', () => {
     log.info('hello');
     const entries = lines();
     expect(entries).toHaveLength(1);
@@ -152,8 +151,8 @@ describe('logTarget', () => {
   });
 
   it('resolves a relative LOG_FILE to an absolute path', () => {
-    // The startup line has to name the real file the agent tails; a literal
-    // relative path would be unhelpful in the OCI console.
+    // The startup line has to name the real file on disk; a literal relative
+    // path would be unhelpful when tracking down that file on the host.
     process.env.LOG_FILE = 'logs/relative.log';
     const target = logTarget();
     expect(path.isAbsolute(target.file)).toBe(true);

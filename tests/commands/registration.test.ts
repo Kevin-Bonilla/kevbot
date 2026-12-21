@@ -5,7 +5,7 @@ import { slashCommands } from '../../src/commands/registry';
  * Registration guard.
  *
  * Discord validates command payloads on registration, but a failure there is
- * only logged at runtime on the VM — the bot keeps running with stale commands
+ * only logged at runtime on the host — the bot keeps running with stale commands
  * and nobody sees why. These checks move the cheap, deterministic part into
  * CI, and pin the two things that are easy to lose by accident:
  *
