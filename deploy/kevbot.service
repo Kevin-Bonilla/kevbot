@@ -36,9 +36,13 @@ EnvironmentFile=/opt/kevbot/.env
 Environment=NODE_ENV=production
 # Keep the container's logs in the journal, not just inside the container.
 ExecStartPre=-/usr/bin/docker rm -f kevbot
+# Host networking gives /status the MacBook's default route and interfaces.
+# The default Docker bridge only exposes its virtual eth0. The bot listens on
+# no ports.
 ExecStart=/usr/bin/docker run \
   --name kevbot \
   --restart=no \
+  --network host \
   --env-file /opt/kevbot/.env \
   -v /opt/kevbot/data:/app/data \
   -v /opt/kevbot/logs:/app/logs \
