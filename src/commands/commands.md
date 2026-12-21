@@ -18,7 +18,7 @@ message commands: Discord intercepts a leading `/` client-side, so a literal
 | `/purge dry-run` | Scans for inactive members. No kicks. | kevins-ai-chamber only + purge role |
 | `/purge preview` | Reports the kick count and posts Confirm / Cancel. | kevins-ai-chamber only + purge role |
 | `/debug` | Bot status and guild counts. | kevins-ai-chamber only |
-| `/status` | Uptime, running build, guild counts, gateway ping, memory. | none |
+| `/status` | Uptime, running build, guild counts, gateway ping, memory, battery, and network link type. | none |
 | `/github` | Link to the repository. | none |
 
 Names are case-insensitive and whitespace-trimmed for the counters, so
@@ -30,6 +30,32 @@ If a command does not appear in Discord, the bot is missing the
 `applications.commands` scope: re-invite it with that scope. If it appears but
 refuses to run, it is either in the wrong channel (the reply says which one is
 allowed) or, for `/purge`, you lack the purge role.
+
+## `/status`
+
+Reports bot uptime, running build, guild counts, gateway ping, memory, battery
+charge, and network link type.
+
+The battery and network readings are taken from the host when the command runs,
+not cached at startup:
+
+- Battery: `/sys/class/power_supply/BAT*`. The first readable `BAT*` entry with
+  an integer `capacity` from 0 to 100 wins; its `status` file supplies
+  `charging`, `discharging`, `full`, `not charging`, or `unknown`. A missing
+  status file shows the percentage with `(unknown)`.
+- Network: the lowest-metric default route in `/proc/net/route`, then
+  `/sys/class/net/<iface>`. A `wireless` directory reports `Wi-Fi`. Otherwise
+  `type` 1 plus a `device` symlink reports `Ethernet`.
+
+A readable power supply directory with no `BAT*` entries shows
+`N/A (no battery)`. A missing directory, or one whose `BAT*` entries yield no
+valid capacity, shows `N/A (unavailable)`. A route or interface that cannot be
+classified shows `unknown`. Neither failure prevents the rest of the status
+from rendering.
+
+The container runs with `--network host`, so `/proc/net/route` and
+`/sys/class/net` describe the host's network stack. With the default Docker
+bridge, the container would see only its virtual `eth0`.
 
 ## Deployment announcements
 

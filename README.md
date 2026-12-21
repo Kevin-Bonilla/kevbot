@@ -193,8 +193,16 @@ that is not `NODE_ENV=production` — the image sets that, `npm run dev` does no
 so a dev restart never posts.
 
 `/status` reports the uptime, the commit the image was built from
-(`KEVBOT_COMMIT`, stamped by `setup-vm.sh`), guild counts, gateway ping, and
-memory. See [src/commands/commands.md](src/commands/commands.md).
+(`KEVBOT_COMMIT`, stamped by `setup-vm.sh`), guild counts, gateway ping,
+memory, battery percentage and charging state, and network link type. The
+battery and network readings are live. Each command reads
+`/sys/class/power_supply/BAT*` and the lowest-metric default route in
+`/proc/net/route` (then `/sys/class/net/<iface>`). The container uses
+`--network host`, so the route and interfaces it sees are the host's rather
+than the Docker bridge's virtual `eth0`. Missing battery data shows
+`N/A (no battery)` or `N/A (unavailable)`, and an unclassified link shows
+`unknown`; the rest of the status still renders. See
+[src/commands/commands.md](src/commands/commands.md).
 
 The bot handles `SIGTERM`/`SIGINT` for a clean gateway shutdown, and logs
 disconnects and unhandled rejections so a dead connection is visible in the

@@ -1,5 +1,12 @@
 import { SlashCommandBuilder } from 'discord.js';
+import type { Client } from 'discord.js';
 import type { SlashCommand } from '../types';
+import {
+  formatBattery,
+  formatNetwork,
+  readHostStatus,
+} from '../services/host-status.service';
+import type { HostStatus } from '../services/host-status.service';
 
 /**
  * `/status` — uptime and runtime info for anyone in the server.
@@ -38,38 +45,43 @@ export function formatUptime(ms: number): string {
   return `${seconds}s`;
 }
 
+export function buildStatusContent(client: Client, host: HostStatus): string {
+  // client.uptime is null until the gateway is ready; a command cannot be
+  // invoked before then, but the fallback keeps the types honest.
+  const uptimeMs = client.uptime ?? process.uptime() * 1000;
+  const startedAt = Math.floor((Date.now() - uptimeMs) / 1000);
+
+  const guilds = client.guilds.cache.size;
+  const members = [...client.guilds.cache.values()].reduce(
+    (total, guild) => total + guild.memberCount,
+    0
+  );
+  const ping = client.ws.ping;
+  const commit = process.env.KEVBOT_COMMIT?.trim() || COMMIT_FALLBACK;
+  const memoryMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+
+  // <t:...:f> is rendered in each viewer's own locale and time zone by the
+  // Discord client, so the bot does not have to guess a time zone.
+  const lines = [
+    '**Kevbot status**',
+    `**Uptime:** ${formatUptime(uptimeMs)} (awake since <t:${startedAt}:f>)`,
+    `**Build:** \`${commit}\` on Node ${process.version} (${process.platform}/${process.arch})`,
+    `**Guilds:** ${guilds} · ${members} members`,
+    `**Gateway:** ${client.isReady() ? 'connected' : 'connecting'} · ping ${ping >= 0 ? `${ping} ms` : 'unknown'}`,
+    `**Memory:** ${memoryMb} MB`,
+    `**Battery:** ${formatBattery(host.battery)}`,
+    `**Network:** ${formatNetwork(host.network)}`,
+  ];
+
+  return lines.join('\n');
+}
+
 export const statusCommand: SlashCommand = {
   data: new SlashCommandBuilder()
     .setName('status')
-    .setDescription('Shows how long Kevbot has been up and what it is running'),
+    .setDescription('Shows uptime, build, guilds, gateway ping, memory, battery, and network'),
   execute: async (interaction) => {
-    const client = interaction.client;
-
-    // client.uptime is null until the gateway is ready; a command cannot be
-    // invoked before then, but the fallback keeps the types honest.
-    const uptimeMs = client.uptime ?? process.uptime() * 1000;
-    const startedAt = Math.floor((Date.now() - uptimeMs) / 1000);
-
-    const guilds = client.guilds.cache.size;
-    const members = [...client.guilds.cache.values()].reduce(
-      (total, guild) => total + guild.memberCount,
-      0
-    );
-    const ping = client.ws.ping;
-    const commit = process.env.KEVBOT_COMMIT?.trim() || COMMIT_FALLBACK;
-    const memoryMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
-
-    // <t:...:f> is rendered in each viewer's own locale and time zone by the
-    // Discord client, so the bot does not have to guess a time zone.
-    const lines = [
-      '**Kevbot status**',
-      `**Uptime:** ${formatUptime(uptimeMs)} (awake since <t:${startedAt}:f>)`,
-      `**Build:** \`${commit}\` on Node ${process.version} (${process.platform}/${process.arch})`,
-      `**Guilds:** ${guilds} · ${members} members`,
-      `**Gateway:** ${client.isReady() ? 'connected' : 'connecting'} · ping ${ping >= 0 ? `${ping} ms` : 'unknown'}`,
-      `**Memory:** ${memoryMb} MB`,
-    ];
-
-    await interaction.reply(lines.join('\n'));
+    const host = readHostStatus();
+    await interaction.reply(buildStatusContent(interaction.client, host));
   },
 };
