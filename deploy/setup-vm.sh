@@ -215,7 +215,7 @@ cat <<'EOF'
 Done. Useful commands:
   systemctl status kevbot          # is it up
   journalctl -u kevbot -f         # live logs
-  journalctl -u kevbot --since "1 hour ago" -p err
+  journalctl -u kevbot --since "1 hour ago" -o cat | grep '\[ERROR\]'   # errors only
   sudo systemctl restart kevbot   # after a git pull + rebuild
 
 Note: .env, data/whitelisted_users.json, data/blacklisted_users.json and

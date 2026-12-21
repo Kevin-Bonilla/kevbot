@@ -7,8 +7,9 @@
 #
 # Useful:
 #   systemctl status kevbot      # is it up, and for how long
-#   journalctl -u kevbot -f      # live output (stderr, incl. the log lines)
-#   journalctl -u kevbot --since "1 hour ago" -p err   # errors only
+#   journalctl -u kevbot -f      # live output (stdout and stderr)
+#   journalctl -u kevbot --since "1 hour ago" -o cat | grep '\[ERROR\]'   # errors only
+#   docker logs --tail 100 kevbot   # Docker's own capped container log
 #   sudo systemctl restart kevbot
 
 [Unit]
@@ -18,6 +19,8 @@ After=network-online.target docker.service
 Wants=network-online.target
 Requires=docker.service
 # Back off harder if it crash-loops, so a bad token doesn't spin the CPU.
+# These keys only work in [Unit]; systemd ignores them in [Service] and logs
+# "Unknown key 'StartLimitIntervalSec' in section [Service]" when it loads it.
 StartLimitIntervalSec=300
 StartLimitBurst=5
 
@@ -34,11 +37,16 @@ WorkingDirectory=/opt/kevbot
 ExecStartPre=/usr/bin/chown -R 1000:1000 /opt/kevbot/data /opt/kevbot/logs
 EnvironmentFile=/opt/kevbot/.env
 Environment=NODE_ENV=production
-# Keep the container's logs in the journal, not just inside the container.
+# Console output still reaches the journal through docker run's stdout/stderr.
+# Keep the default json-file driver so `docker logs kevbot` works, and cap its
+# copy in /var/lib/docker; switching to the journald driver would ingest the
+# same lines a second time.
 ExecStartPre=-/usr/bin/docker rm -f kevbot
 ExecStart=/usr/bin/docker run \
   --name kevbot \
   --restart=no \
+  --log-opt max-size=10m \
+  --log-opt max-file=3 \
   --env-file /opt/kevbot/.env \
   -v /opt/kevbot/data:/app/data \
   -v /opt/kevbot/logs:/app/logs \
