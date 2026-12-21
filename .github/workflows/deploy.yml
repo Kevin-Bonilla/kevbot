@@ -1,0 +1,53 @@
+# Manual deploy of kevbot to the MacBook Pro on the home LAN.
+#
+# GitHub-hosted runners cannot reach 192.168.50.211, so this job runs on the
+# repo-level self-hosted runner installed on the MacBook (`kevbot` label; see
+# README.md -> Deploy runner). It is deliberately NOT wired to push or
+# pull_request: merging to main does not restart the live bot. Start it from
+# Actions -> Deploy -> Run workflow on main, or with:
+#   gh workflow run deploy.yml --ref main -f confirm=DEPLOY
+#
+# The deploy is still deploy/setup-vm.sh: it pulls main, runs host prep, rebuilds
+# the stamped image, installs the unit, restarts, and checks the active build.
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type DEPLOY to restart the live kevbot service.'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One deploy at a time. Two concurrent runs would race on git pull in
+# /opt/kevbot and could restart the service mid-build.
+concurrency:
+  group: deploy-kevbot
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to MacBook
+    # Only main may deploy. A dispatch from another ref skips this job instead of
+    # running unreviewed code against the live bot.
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, kevbot]
+    timeout-minutes: 30
+
+    steps:
+      - name: Check the confirmation input
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "DEPLOY" ]; then
+            echo "::error::confirmation input must be exactly DEPLOY. Nothing was deployed."
+            exit 1
+          fi
+
+      - name: Run deploy/setup-vm.sh from /opt/kevbot
+        run: |
+          cd /opt/kevbot
+          bash deploy/setup-vm.sh

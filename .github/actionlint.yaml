@@ -1,0 +1,4 @@
+# The Deploy workflow targets a self-hosted runner with a custom label.
+self-hosted-runner:
+  labels:
+    - kevbot
