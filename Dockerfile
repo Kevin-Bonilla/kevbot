@@ -1,4 +1,4 @@
-# Kevbot — production image for an always-on host (Oracle Always Free VM).
+# Kevbot production image for the always-on MacBook Pro running Ubuntu.
 #
 # Two stages so the runtime image carries no TypeScript toolchain: the build
 # stage compiles, the runtime stage installs production deps only.
@@ -20,7 +20,7 @@ FROM node:22-alpine AS runtime
 # The commit this image was built from, stamped in by deploy/setup-vm.sh
 # (`--build-arg KEVBOT_COMMIT=$(git rev-parse --short HEAD)`). /status reads it
 # so "which build is running?" is answerable from Discord instead of by SSHing
-# to the VM — where the checked-out ref can differ from the built image if the
+# to the host, where the checked-out ref can differ from the built image if the
 # service was never restarted. Unset for local and CI builds, which show
 # "unknown"; an ARG is used rather than a COPY so the build context still does
 # not need .git (see .dockerignore).
