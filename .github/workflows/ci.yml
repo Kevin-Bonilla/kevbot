@@ -1,9 +1,9 @@
 # CI for kevbot.
 #
 # Runs on every PR and on pushes to main. Two jobs:
-#   verify  — npm ci, typecheck (src and tests), unit tests, build, then prove
-#             the Docker image builds, loads node:sqlite, and starts cleanly
-#   scripts — ShellCheck on deploy/setup-vm.sh
+#   verify:  npm ci, typecheck (src and tests), unit tests, build, then prove
+#            the Docker image builds, loads node:sqlite, and starts cleanly
+#   scripts: ShellCheck on deploy/setup-vm.sh
 #
 # Node is pinned to 22 because the Dockerfile builds on node:22-alpine. A CI
 # green on a different major than production ships is a lie, so keep these in sync.

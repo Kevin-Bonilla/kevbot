@@ -14,8 +14,8 @@ dotenv.config();
  *
  * Logs stay on the host, in the systemd journal and the file named here, so
  * when a line is missing the first question is "is the bot writing where I am
- * reading?" This line answers it from the log itself, even when nobody can SSH
- * in. Keep the format stable-ish: operators grep these fields and paths.
+ * reading?" This line answers it from the log itself. Keep the format
+ * stable-ish: operators grep these fields and paths.
  */
 const logging = logTarget();
 log.info(`Kevbot starting (node ${process.version}, NODE_ENV=${process.env.NODE_ENV ?? 'development'})`);

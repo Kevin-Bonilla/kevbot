@@ -63,9 +63,9 @@ is at `/opt/kevbot`, state is in `/opt/kevbot/data`, logs are in
 
 The host's LAN IP is `192.168.50.211/24` on Ethernet interface
 `enx00e04c371c48` (DHCP, gateway `192.168.50.1`), so the lease can change. If
-it does, check the router or run `hostname -I` at the host console and use the
-new address below. The built-in Wi-Fi interface `wlp3s0` is unconfigured and
-down.
+it does, check the router or run `ip -4 -br addr show enx00e04c371c48` at the
+host console and use the new address below. The built-in Wi-Fi interface
+`wlp3s0` is unconfigured and down.
 
 The host stays awake with the lid closed. `/etc/systemd/logind.conf.d/99-lid.conf`
 sets `HandleLidSwitch=ignore`, `HandleLidSwitchExternalPower=ignore`,
