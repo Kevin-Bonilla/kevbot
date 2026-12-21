@@ -3,7 +3,7 @@
 # Runs on every PR and on pushes to main. Two jobs:
 #   verify:  npm ci, typecheck (src and tests), unit tests, build, then prove
 #            the Docker image builds, loads node:sqlite, and starts cleanly
-#   scripts: ShellCheck on deploy/setup-vm.sh
+#   scripts: ShellCheck on deploy/setup-vm.sh and deploy/host-prep.sh
 #
 # Node is pinned to 22 because the Dockerfile builds on node:22-alpine. A CI
 # green on a different major than production ships is a lie, so keep these in sync.
@@ -86,7 +86,7 @@ jobs:
 
           # Anything else must be the token error specifically. A module-load or
           # ENOENT failure here is a real regression.
-          if echo "$output" | grep -qi "DISCORD_TOKEN"; then
+          if grep -qi "DISCORD_TOKEN" <<< "$output"; then
             echo "Failed exactly as expected: no token configured."
             exit 0
           fi
@@ -94,11 +94,11 @@ jobs:
           echo "::error::Image failed for an unexpected reason (exit $code)."
           exit 1
 
-  # deploy/setup-vm.sh is the part most likely to be debugged on the host at
-  # an inconvenient hour, and nothing else exercises it: it needs a real host,
-  # so ShellCheck is the static check that runs on every PR. ShellCheck ships
-  # on the GitHub-hosted Ubuntu image; the install is a fallback for the day
-  # that changes.
+  # The deploy scripts are the part most likely to be debugged on the host at
+  # an inconvenient hour, and nothing else exercises them: they need a real
+  # host, so ShellCheck is the static check that runs on every PR. ShellCheck
+  # ships on the GitHub-hosted Ubuntu image; the install is a fallback for the
+  # day that changes.
   scripts:
     name: Lint shell scripts
     runs-on: ubuntu-latest
@@ -113,4 +113,4 @@ jobs:
             sudo apt-get install -y shellcheck
           }
           shellcheck --version
-          shellcheck -S warning deploy/setup-vm.sh
+          shellcheck -S warning deploy/setup-vm.sh deploy/host-prep.sh

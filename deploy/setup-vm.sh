@@ -26,20 +26,26 @@ SCRIPT_BEFORE="$(cksum "$APP_DIR/deploy/setup-vm.sh" 2>/dev/null || true)"
 say "Checking prerequisites"
 command -v docker >/dev/null || die "docker not found. Install Docker Engine on Ubuntu, then re-run."
 command -v git   >/dev/null || die "git not found. Install it and re-run."
+command -v sudo  >/dev/null || die "sudo not found. See the README fresh-host checklist."
+sudo -n true 2>/dev/null || die "sudo needs a password; this non-interactive deploy requires passwordless sudo. See the README fresh-host checklist (kevdev sudoers drop-in)."
+command -v systemctl >/dev/null || die "systemctl not found. See the README fresh-host checklist."
 
 # Try to start the daemon if it is not already up. `docker info` is a poor
 # check here: it needs the docker group, which this session may not have yet,
 # so a stopped-but-fine daemon looks identical to a broken one. Start first,
 # then verify, and only complain if it is genuinely not running afterward.
+DOCKER=(docker)
 if ! docker ps >/dev/null 2>&1; then
   say "docker daemon not responding, attempting start"
   sudo systemctl enable --now docker >/dev/null 2>&1 || true
   sleep 3
 fi
 if ! docker ps >/dev/null 2>&1; then
-  # Last resort: use sudo for the rest of this run rather than dying, since the
-  # daemon may be healthy and only the group membership is missing.
-  sudo -n docker ps >/dev/null 2>&1 || die "docker daemon is not running. Check: sudo systemctl status docker"
+  # Last resort: the daemon may be healthy and only docker-group membership
+  # missing. Run every docker command in this session through `sudo -n`
+  # instead of dying (falling back to plain docker later would just fail).
+  DOCKER=(sudo -n docker)
+  "${DOCKER[@]}" ps >/dev/null 2>&1 || die "docker daemon is not running. Check: sudo systemctl status docker"
   say "docker requires sudo in this session; continuing (group may need a new login)"
 fi
 
@@ -103,6 +109,13 @@ fi
 [ -f "$APP_DIR/Dockerfile" ] || die "Dockerfile missing in $APP_DIR - wrong branch?"
 [ -f "$APP_DIR/deploy/kevbot.service" ] || die "deploy/kevbot.service missing - wrong branch?"
 
+# --- Host power ---
+# Host-only always-on tweaks (lid switch ignored, sleep targets masked), kept in
+# deploy/host-prep.sh so a replacement host does not depend on memory. It is
+# idempotent and never restarts logind or reboots mid-deploy.
+say "Applying host power settings"
+sudo bash "$APP_DIR/deploy/host-prep.sh"
+
 # --- Secrets ---
 # .env is gitignored, so it is never cloned. It must be created by hand.
 if [ ! -f "$APP_DIR/.env" ]; then
@@ -126,10 +139,13 @@ chmod 600 "$APP_DIR/.env"
 # docker reads the env file itself; the token must be readable by the
 # daemon's user, so keep it owner-only rather than world-readable.
 say "Sanity-checking .env"
+if ! grep -qE '^DISCORD_TOKEN=[^#[:space:]]' "$APP_DIR/.env"; then
+  die "DISCORD_TOKEN is missing or empty in $APP_DIR/.env. Edit it first."
+fi
 if grep -qE '^DISCORD_TOKEN=YOUR_TOKEN_HERE' "$APP_DIR/.env"; then
   die "DISCORD_TOKEN is still the placeholder. Edit $APP_DIR/.env first."
 fi
-if ! grep -qE '^(PURGE_ROLE_ID|PURGE_ADMIN_IDS|PURGE_ROLE_NAME)=' "$APP_DIR/.env"; then
+if ! grep -qE '^(PURGE_ROLE_ID|PURGE_ADMIN_IDS|PURGE_ROLE_NAME)=[^#[:space:]]' "$APP_DIR/.env"; then
   say "WARNING: no purge role configured — /purge will be disabled."
 fi
 
@@ -159,7 +175,10 @@ say "Building image (first build takes a few minutes)"
 # actually running (Dockerfile ARG KEVBOT_COMMIT). The checkout may be ahead of
 # the running service, so the ref alone is not the answer.
 GIT_COMMIT="$(git -C "$APP_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-docker build --build-arg "KEVBOT_COMMIT=$GIT_COMMIT" -t kevbot:latest "$APP_DIR"
+if [ -z "$GIT_COMMIT" ] || [ "$GIT_COMMIT" = "unknown" ]; then
+  die "Could not resolve $APP_DIR to a commit; refusing to build an unstamped image."
+fi
+"${DOCKER[@]}" build --build-arg "KEVBOT_COMMIT=$GIT_COMMIT" -t kevbot:latest "$APP_DIR"
 
 # --- Service ---
 if [ -f "$APP_DIR/deploy/kevbot.service" ]; then
@@ -171,6 +190,18 @@ if [ -f "$APP_DIR/deploy/kevbot.service" ]; then
   sudo systemctl restart kevbot
   sleep 6
   sudo systemctl status kevbot --no-pager || true
+  if ! systemctl is-active --quiet kevbot; then
+    sudo journalctl -u kevbot -n 50 --no-pager || true
+    die "kevbot is not active after restart (journal tail above)."
+  fi
+  # A green restart only proves systemd accepted the job. Also prove the
+  # running container was built from this checkout and not a stale image: the
+  # stamp is an image ENV set by the --build-arg above.
+  RUNNING_COMMIT="$("${DOCKER[@]}" inspect --format '{{range .Config.Env}}{{println .}}{{end}}' kevbot 2>/dev/null | sed -n 's/^KEVBOT_COMMIT=//p' | head -n1 || true)"
+  if [ "$RUNNING_COMMIT" != "$GIT_COMMIT" ]; then
+    die "kevbot is running build '${RUNNING_COMMIT:-unknown}', expected $GIT_COMMIT. Check: ${DOCKER[*]} inspect kevbot"
+  fi
+  say "kevbot is active on build $GIT_COMMIT"
 else
   say "No systemd unit found; start manually with:"
   echo "  docker run -d --name kevbot --restart unless-stopped \\"

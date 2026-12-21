@@ -17,14 +17,14 @@ Documentation=https://github.com/Kevin-Bonilla/kevbot
 After=network-online.target docker.service
 Wants=network-online.target
 Requires=docker.service
+# Back off harder if it crash-loops, so a bad token doesn't spin the CPU.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
 Restart=always
 RestartSec=10
-# Back off harder if it crash-loops, so a bad token doesn't spin the CPU.
-StartLimitIntervalSec=300
-StartLimitBurst=5
 
 WorkingDirectory=/opt/kevbot
 # The container runs as uid 1000 (`node`), so these host dirs must be owned by

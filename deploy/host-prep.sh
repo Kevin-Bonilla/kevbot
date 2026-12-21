@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Capture the MacBook's host-only always-on tweaks in the repo:
+#   - /etc/systemd/logind.conf.d/99-lid.conf: stay awake with the lid closed
+#   - mask sleep.target, suspend.target, hibernate.target and hybrid-sleep.target
+#
+# Run once on a fresh host:  sudo bash deploy/host-prep.sh
+# Check without changing:    bash deploy/host-prep.sh --check
+#
+# Idempotent. setup-vm.sh calls this on every deploy, so it never restarts
+# systemd-logind and never reboots. A fresh host needs one reboot before
+# logind adopts the lid settings; the target masks take effect immediately.
+set -euo pipefail
+
+LID_DIR=/etc/systemd/logind.conf.d
+LID_FILE="$LID_DIR/99-lid.conf"
+SLEEP_TARGETS=(sleep.target suspend.target hibernate.target hybrid-sleep.target)
+
+say() { printf '==> %s\n' "$*"; }
+ok() { printf 'OK      %s\n' "$*"; }
+drift() { printf 'DRIFT   %s\n' "$*"; }
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage: bash deploy/host-prep.sh [--check | --help]
+
+Without arguments, apply the host-only always-on settings (requires root):
+  - write /etc/systemd/logind.conf.d/99-lid.conf, ignoring lid switch and idle
+  - mask sleep.target, suspend.target, hibernate.target and hybrid-sleep.target
+
+  --check   report OK/DRIFT for the file and each target without changing
+            anything; exits 0 only when everything is already in place
+  --help    show this help
+
+The script never restarts systemd-logind and never reboots. A fresh host needs
+one reboot for logind to adopt the lid settings; the masks take effect at once.
+EOF
+}
+
+lid_conf() {
+  cat <<'EOF'
+[Login]
+HandleLidSwitch=ignore
+HandleLidSwitchExternalPower=ignore
+HandleLidSwitchDocked=ignore
+IdleAction=ignore
+EOF
+}
+
+is_masked() {
+  [ "$(systemctl is-enabled "$1" 2>/dev/null || true)" = "masked" ]
+}
+
+check() {
+  local failed=0 unit
+  if [ -f "$LID_FILE" ] && cmp -s <(lid_conf) "$LID_FILE"; then
+    ok "$LID_FILE"
+  else
+    drift "$LID_FILE (missing or different content)"
+    failed=1
+  fi
+  for unit in "${SLEEP_TARGETS[@]}"; do
+    if is_masked "$unit"; then
+      ok "$unit masked"
+    else
+      drift "$unit not masked"
+      failed=1
+    fi
+  done
+  return "$failed"
+}
+
+apply() {
+  [ "$(id -u)" -eq 0 ] || die "apply mode must run as root. Use: sudo bash deploy/host-prep.sh"
+  if [ -f "$LID_FILE" ] && cmp -s <(lid_conf) "$LID_FILE"; then
+    say "$LID_FILE is already up to date"
+  else
+    say "Writing $LID_FILE"
+    mkdir -p "$LID_DIR"
+    tmp="$(mktemp "$LID_DIR/.99-lid.conf.XXXXXX")"
+    lid_conf > "$tmp"
+    chmod 644 "$tmp"
+    mv "$tmp" "$LID_FILE"
+    tmp=""
+  fi
+  for unit in "${SLEEP_TARGETS[@]}"; do
+    if is_masked "$unit"; then
+      say "$unit is already masked"
+    else
+      say "Masking $unit"
+      systemctl mask "$unit"
+    fi
+  done
+  cat <<'EOF'
+
+Host prep applied. The target masks are immediate. If 99-lid.conf is new (a
+fresh host), reboot once so systemd-logind adopts the lid settings:
+  sudo reboot
+EOF
+}
+
+tmp=""
+cleanup() { [ -z "$tmp" ] || rm -f "$tmp"; }
+trap cleanup EXIT
+
+MODE=apply
+case "$#" in
+  0) ;;
+  1)
+    case "$1" in
+      --check) MODE=check ;;
+      --help | -h) usage; exit 0 ;;
+      *)
+        printf 'ERROR: unknown argument: %s\n\n' "$1" >&2
+        usage >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  *)
+    printf 'ERROR: expected at most one argument, got %d\n\n' "$#" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
+
+command -v systemctl >/dev/null 2>&1 || die "systemctl not found; host-prep.sh targets a systemd host."
+
+if [ "$MODE" = check ]; then
+  if check; then
+    printf '\nHost prep OK.\n'
+  else
+    printf '\nHost prep is incomplete; apply with: sudo bash deploy/host-prep.sh\n' >&2
+    exit 1
+  fi
+else
+  apply
+fi
