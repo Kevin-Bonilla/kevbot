@@ -1,0 +1,18 @@
+# Rotate the bot's own log file, /opt/kevbot/logs/kevbot.log. Installed to
+# /etc/logrotate.d/kevbot by deploy/host-prep.sh.
+#
+# The logger opens the path per write, so rename+create needs no restart and
+# no copytruncate. Rotation runs as kevdev because uid 1000 is kevdev on the
+# MacBook; `create` hands the fresh file back to uid:gid 1000 so the container
+# can keep appending.
+/opt/kevbot/logs/kevbot.log {
+    daily
+    rotate 14
+    maxsize 20M
+    compress
+    delaycompress
+    missingok
+    notifempty
+    su kevdev kevdev
+    create 0640 1000 1000
+}

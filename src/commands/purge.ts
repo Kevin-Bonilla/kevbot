@@ -10,9 +10,11 @@ import type { SlashCommand } from '../types';
 import { InactiveUserService } from '../services/purge-users.service';
 import { canPurge, replyNoPermission } from '../services/role-gate.service';
 import { UserListMalformedError } from '../errors';
-import { log } from '../logging/logger';
+import { createLogger } from '../logging/logger';
 import { ADMIN_CHANNELS } from '../config/admin-channels';
 import type { PurgeResult, UserRecord } from '../types/users';
+
+const log = createLogger('purge');
 
 /**
  * The purge, as one `/purge` command with two subcommands:
@@ -123,6 +125,22 @@ async function notice(
 }
 
 /**
+ * The context every /purge log line carries: the command, who acted, and
+ * where. Read from the interaction so a refusal or failure can be traced to
+ * one click without joining on the Discord message.
+ */
+function interactionFields(interaction: ChatInputCommandInteraction | ButtonInteraction) {
+  return {
+    command: '/purge',
+    guildId: interaction.guildId,
+    channelId: interaction.channelId,
+    userId: interaction.user.id,
+    username: interaction.user.username,
+    interactionId: interaction.id,
+  };
+}
+
+/**
  * Posts a final line where it cannot be lost.
  *
  * `editReply` is the normal path, but the interaction token behind it lives 15
@@ -136,21 +154,25 @@ async function finishReply(
   interaction: ChatInputCommandInteraction | ButtonInteraction,
   content: string
 ): Promise<void> {
+  const context = interactionFields(interaction);
   try {
     await interaction.editReply(content);
     return;
   } catch (err) {
-    log.error('Could not update the interaction reply; posting the outcome in channel instead:', err);
+    log.error('Could not update the interaction reply; posting the outcome in channel instead', {
+      ...context,
+      err,
+    });
   }
 
   const channel = interaction.channel;
   if (!channel || !channel.isSendable()) {
-    log.error(`No sendable channel for the outcome either; the text was: ${content}`);
+    log.error('No sendable channel for the outcome either', { ...context, detail: content });
     return;
   }
 
   await channel.send(content).catch((err) => {
-    log.error('Failed to post the outcome in channel:', err);
+    log.error('Failed to post the outcome in channel', { ...context, err });
   });
 }
 
@@ -185,8 +207,8 @@ async function runDryRun(interaction: ChatInputCommandInteraction): Promise<void
         editFailureLogged = true;
         log.warn(
           'Could not update /purge dry-run progress (the interaction may have expired); ' +
-          'the scan itself is unaffected:',
-          err
+          'the scan itself is unaffected',
+          { ...interactionFields(interaction), subcommand: 'dry-run', err }
         );
       }
     });
@@ -265,7 +287,12 @@ async function runPreview(interaction: ChatInputCommandInteraction): Promise<voi
       // That would either unprotect someone or silently drop a kick the
       // operator believes is queued. `detail` (which names the file) goes to
       // the log; `message` is the sanitized version safe for the channel.
-      log.error('Purge aborted (malformed user list):', err.detail);
+      log.error('Purge aborted (malformed user list)', {
+        ...interactionFields(interaction),
+        subcommand: 'preview',
+        detail: err.detail,
+        err,
+      });
       await notice(interaction, `Purge aborted: ${err.message}`);
       return;
     }
@@ -296,7 +323,11 @@ async function runPreview(interaction: ChatInputCommandInteraction): Promise<voi
     // Without the message ID the buttons cannot be bound to this preview, and
     // an armed purge that can never be confirmed is worse than none: it would
     // sit in memory and swallow a later click.
-    log.warn('Purge preview posted but Discord returned no message id; not arming the purge.');
+    log.warn('Purge preview posted but Discord returned no message id; not arming the purge', {
+      ...interactionFields(interaction),
+      subcommand: 'preview',
+      targetCount: targets.length,
+    });
     return;
   }
 
@@ -366,6 +397,7 @@ export async function handlePurgeButton(interaction: ButtonInteraction): Promise
 
   if (Date.now() - pending.createdAt > CONFIRM_WINDOW_MS) {
     pendingPurge = null;
+    log.warn('Purge confirmation window expired; nothing was kicked', interactionFields(interaction));
     await interaction.update({
       content: 'The purge confirmation window expired (60 seconds). Nothing was kicked. ' +
         'Run `/purge preview` again.',
@@ -376,6 +408,7 @@ export async function handlePurgeButton(interaction: ButtonInteraction): Promise
 
   if (interaction.customId === PURGE_BUTTON_IDS.cancel) {
     pendingPurge = null;
+    log.info('Purge cancelled; nothing was kicked', interactionFields(interaction));
     await interaction.update({
       content: 'Purge cancelled. Nothing was kicked.',
       components: [],
@@ -386,6 +419,7 @@ export async function handlePurgeButton(interaction: ButtonInteraction): Promise
   // Confirm. Clear the state and drop the buttons before the slow part; the
   // update also acknowledges the interaction inside Discord's 3-second limit.
   pendingPurge = null;
+  log.info('Purge confirmed; starting', interactionFields(interaction));
   await interaction.update({
     content: 'Purge confirmed. Starting... this may take a little while.',
     components: [],
@@ -397,11 +431,15 @@ export async function handlePurgeButton(interaction: ButtonInteraction): Promise
   } catch (err) {
     if (err instanceof UserListMalformedError) {
       // Fail closed: no kicks made; the list needs fixing first.
-      log.error('Purge aborted (malformed user list):', err.detail);
+      log.error('Purge aborted (malformed user list)', {
+        ...interactionFields(interaction),
+        detail: err.detail,
+        err,
+      });
       await finishReply(interaction, `Purge aborted, no one was kicked: ${err.message}`);
       return;
     }
-    log.error('Purge failed:', err);
+    log.error('Purge failed', { ...interactionFields(interaction), err });
     // Generic catch-all, so err.message is untrusted: it could come from a
     // library or a list-parsing path and name a file we do not disclose in
     // channel. Post a generic line and keep the real message in the log.
@@ -451,6 +489,9 @@ export const purgeCommand: SlashCommand = {
 
     // Unreachable while Discord validates subcommands against the registered
     // payload; logged rather than thrown so a stale registration is visible.
-    log.warn(`Received unknown /purge subcommand: ${subcommand}`);
+    log.warn('Received unknown /purge subcommand', {
+      ...interactionFields(interaction),
+      subcommand,
+    });
   },
 };

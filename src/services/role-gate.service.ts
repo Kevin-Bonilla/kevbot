@@ -1,6 +1,8 @@
 import { MessageFlags } from 'discord.js';
 import type { ButtonInteraction, ChatInputCommandInteraction } from 'discord.js';
-import { log } from '../logging/logger';
+import { createLogger } from '../logging/logger';
+
+const log = createLogger('role-gate');
 
 /**
  * Either interaction the gate can see: the slash command that arms a purge,
@@ -62,7 +64,9 @@ function resolveAdminIds(): Set<string> {
   const valid = ids.filter((id) => /^\d{17,20}$/.test(id));
   const dropped = ids.filter((id) => !/^\d{17,20}$/.test(id));
   if (dropped.length) {
-    log.warn(`Ignoring malformed PURGE_ADMIN_IDS entries (not a Discord ID): ${dropped.join(', ')}`);
+    log.warn('Ignoring malformed PURGE_ADMIN_IDS entries (not a Discord ID)', {
+      entries: dropped,
+    });
   }
   return new Set(valid);
 }
@@ -89,7 +93,9 @@ export function resolvePurgeRoleId(guild: any): string | null {
     if (role) return role.id;
   }
 
-  log.debug('Purge role could not be resolved from PURGE_ROLE_ID / PURGE_ROLE_NAME');
+  log.debug('Purge role could not be resolved from PURGE_ROLE_ID / PURGE_ROLE_NAME', {
+    guildId: guild.id,
+  });
   return null;
 }
 
@@ -107,7 +113,6 @@ export function resolvePurgeRoleId(guild: any): string | null {
  */
 export function canPurge(interaction: GatedInteraction): boolean {
   const authorId = interaction.user?.id;
-  const who = `${interaction.user?.username} (${authorId})`;
 
   // User-ID check first: it is the path a solo operator actually takes, and it
   // works even when no role exists in the guild.
@@ -118,7 +123,11 @@ export function canPurge(interaction: GatedInteraction): boolean {
 
   const roleId = resolvePurgeRoleId(interaction.guild);
   if (!roleId) {
-    log.warn(`Denied ${who}: no valid purge role or admin ID configured`);
+    log.warn('Denied purge command: no valid purge role or admin ID configured', {
+      userId: authorId,
+      username: interaction.user?.username,
+      guildId: interaction.guildId,
+    });
     return false;
   }
 
@@ -128,7 +137,12 @@ export function canPurge(interaction: GatedInteraction): boolean {
   const member = interaction.member as { roles?: { cache?: { has(id: string): boolean } } } | null;
   const allowed = !!member?.roles?.cache?.has(roleId);
   if (!allowed) {
-    log.info(`Denied ${who}: lacks purge role ${roleId} and is not in PURGE_ADMIN_IDS`);
+    log.info('Denied purge command: lacks purge role and is not in PURGE_ADMIN_IDS', {
+      userId: authorId,
+      username: interaction.user?.username,
+      guildId: interaction.guildId,
+      roleId,
+    });
   }
   return allowed;
 }

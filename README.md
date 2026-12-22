@@ -75,14 +75,16 @@ The host stays awake with the lid closed. `deploy/host-prep.sh` captures those
 host-only tweaks so a replacement host does not depend on memory: it writes
 `/etc/systemd/logind.conf.d/99-lid.conf` (`HandleLidSwitch=ignore`,
 `HandleLidSwitchExternalPower=ignore`, `HandleLidSwitchDocked=ignore`, and
-`IdleAction=ignore`) and masks `sleep.target`, `suspend.target`,
-`hibernate.target`, and `hybrid-sleep.target`. `deploy/setup-vm.sh` runs it on
-each deploy; check the persisted state on the host with
-`bash deploy/host-prep.sh --check` or apply it by hand with
-`sudo bash deploy/host-prep.sh`. A fresh host needs one reboot for
-systemd-logind to adopt the lid settings; `--check` reads the persisted file
-and masks, so it can pass before that reboot. The script does not restart
-logind or reboot on its own. Keep the MacBook on the charger.
+`IdleAction=ignore`), masks `sleep.target`, `suspend.target`,
+`hibernate.target`, and `hybrid-sleep.target`, and installs the log retention
+settings (see [Logs](#logs)): `/etc/systemd/journald.conf.d/99-kevbot.conf` and
+`/etc/logrotate.d/kevbot`. `deploy/setup-vm.sh` runs it on each deploy; check
+the persisted state on the host with `bash deploy/host-prep.sh --check` or
+apply it by hand with `sudo bash deploy/host-prep.sh`. A fresh host needs one
+reboot for systemd-logind to adopt the lid settings; `--check` reads the
+persisted files and masks, so it can pass before that reboot. The script does
+not restart logind or reboot on its own; it restarts `systemd-journald` only
+when the journald drop-in changes. Keep the MacBook on the charger.
 
 ### Deploy
 
@@ -208,19 +210,114 @@ than the Docker bridge's virtual `eth0`. Missing battery data shows
 `unknown`; the rest of the status still renders. See
 [src/commands/commands.md](src/commands/commands.md).
 
-The bot handles `SIGTERM`/`SIGINT` for a clean gateway shutdown, and logs
-disconnects and unhandled rejections so a dead connection is visible in the
-journal instead of silent.
+The bot handles `SIGTERM`/`SIGINT` for a clean gateway shutdown. It logs
+gateway disconnects, reconnects, login failures, and unhandled rejections so a
+dead connection is visible in the journal instead of silent.
 
 ### Logs
 
-Logs stay on the host in two places: the systemd journal
-(`journalctl -u kevbot`) and `/opt/kevbot/logs/kevbot.log`, written through
-the container's `/app/logs` bind mount. Nothing ships logs off the host.
+Kevbot writes three copies of its logs on the MacBook. Two survive a restart;
+the Docker copy belongs to the current container run.
 
-`LOG_FORMAT=json` writes the log file as one JSON object per line for local
-structured-log tools. The console and journal stay text, and `LOG_FORMAT`
-defaults to `text`.
+| Copy | Where | Bound |
+| --- | --- | --- |
+| systemd journal | `journalctl -u kevbot`, stored in `/var/log/journal` | 500 MB total, 30 days |
+| App log file | `/opt/kevbot/logs/kevbot.log` via the container's `/app/logs` bind mount | rotated daily or at 20 MB; 14 files kept, compressed |
+| Docker container log | `/var/lib/docker/containers/.../*-json.log`, read with `docker logs kevbot` | 10 MB × 3 files per run |
+
+`deploy/host-prep.sh` installs `/etc/systemd/journald.conf.d/99-kevbot.conf`
+(`SystemMaxUse=500M`, `MaxRetentionSec=30day`) and `/etc/logrotate.d/kevbot`
+(`daily`, `rotate 14`, `maxsize 20M`, `su kevdev kevdev`). The systemd unit
+sets Docker's `--log-opt max-size=10m --log-opt max-file=3`. Docker deletes
+that copy when the container is replaced on the next deploy or restart, so it
+is not a third durable copy.
+
+The journal and console copy is text. The file is always JSON Lines, one
+object per line:
+
+```text
+[2026-12-21T04:41:51.537Z] [INFO ] [deploy] Posted the deployment awake announcement previousPid=8 downSeconds=3
+{"time":"2026-12-21T04:41:51.537Z","level":"info","service":"kevbot","host":"kevbot","pid":42,"scope":"deploy","msg":"Posted the deployment awake announcement","fields":{"previousPid":8,"downSeconds":3}}
+```
+
+Every record has `time`, `level`, `service`, `host`, `pid`, and `msg`. `scope`
+appears when the logger was created with one, and `fields` when the call passed
+context. The unit sets the container hostname to `kevbot`, so `host` stays
+stable across deploys. An Error in the fields becomes `{ name, message, code?,
+stack?, cause? }` inside the same record, so its stack travels with it.
+`LOG_LEVEL` (default `info`) filters both copies;
+`LOG_FILE` changes the file path. There is no `LOG_FORMAT` switch. The journal
+is for people and the file is for tools.
+
+To log from a module:
+
+```ts
+import { createLogger } from './logging/logger';
+
+const log = createLogger('purge');
+log.warn('Purge aborted (malformed user list)', { detail, err });
+```
+
+#### Find errors in the last N hours
+
+`journalctl -p err` does not filter by logger level here. systemd records
+everything the unit writes, stdout and stderr alike, at priority 6 (info), so
+the command returns nothing even when errors were logged. Filter on the level
+tag instead:
+
+```bash
+# Errors in the last 24 hours, journal copy
+journalctl -u kevbot --since '24 hours ago' -o cat | grep -F '[ERROR]'
+
+# Errors in the last 24 hours, structured file copy (includes stacks)
+jq -c --arg since "$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%S)" \
+  'select(.level == "error" and .time >= $since)' /opt/kevbot/logs/kevbot.log
+
+# Live output
+journalctl -u kevbot -f
+```
+
+Use `grep -F -A 30 '[ERROR]'` to include the stack lines that follow an error
+line. `journalctl -u kevbot | grep '\[WARN \]'` finds warnings.
+
+Check disk use and retention:
+
+```bash
+ls -lh /opt/kevbot/logs/
+journalctl --disk-usage
+sudo du -sh /var/lib/docker/containers
+cat /etc/systemd/journald.conf.d/99-kevbot.conf
+sudo logrotate -d /etc/logrotate.d/kevbot
+```
+
+### Alerting and off-host logs
+
+The bot uses a dead-man's switch for alerting. Create a check at
+[healthchecks.io](https://healthchecks.io) (or any service that accepts a GET
+and alerts when pings stop) with a 5-minute period and a 10-minute grace time,
+then set its ping URL as `HEARTBEAT_URL` in `/opt/kevbot/.env`. Once the
+gateway is ready, the bot pings that URL every 5 minutes. The first ping comes
+after a full interval, so a crash loop that never stays ready does not look
+healthy. Missed pings cover a crashed bot, a hung process, a bad token that
+never reaches ready, a crash loop, and the MacBook losing power or network.
+The 10-minute grace covers a deploy: pings stop while the container restarts,
+and the first ping of the new process comes after up to 5 minutes.
+The ping carries no log content and no Discord data. The URL is a secret;
+anyone who has it can fake liveness, so the bot never logs it. A failed ping
+logs the HTTP status or a redacted error summary. When `HEARTBEAT_URL` is
+blank, a debug line records that the heartbeat is disabled; an invalid URL
+logs a warning.
+
+The unit's `StartLimitBurst=5` and `StartLimitIntervalSec=300` in `[Unit]`
+stop a crash loop from restarting forever. Error-level alerts to Discord are
+not wired; the heartbeat reports that the bot is down, and the commands above
+show why.
+
+Logs stay on the host. The accepted risk is that a disk failure or a lost
+MacBook loses every log line and the bot's state with it. Healthchecks sees
+only the ping requests, not the logs. If off-host shipping returns, tail the
+JSONL file or forward the journal with an external agent, and keep credentials
+out of the bot; the file is already structured for it.
 
 ## Environment
 Copy `.env.example` to `.env`. Key variables:
@@ -229,16 +326,17 @@ Copy `.env.example` to `.env`. Key variables:
   `/purge preview`. If neither resolves to a real guild role, the purge stays
   disabled. `PURGE_ADMIN_IDS` (comma-separated user IDs) authorizes the same
   commands without a role. See `src/services/role-gate.service.ts`.
-- `LOG_LEVEL` — `debug | info | warn | error` (default `info`).
-- `LOG_FILE` — app log file, appended (default `logs/kevbot.log`, which is
-  `/opt/kevbot/logs/kevbot.log` on the host).
-- `LOG_FORMAT` — `text | json`, serialization of the **log file** (default
-  `text`; the console stays text). `json` writes one JSON object per line for
-  local structured-log tools.
+- `LOG_LEVEL` — minimum level for the journal and the file: `debug | info |
+  warn | error` (default `info`).
+- `LOG_FILE` — app log file, JSON Lines, appended (default `logs/kevbot.log`,
+  which is `/opt/kevbot/logs/kevbot.log` on the host).
+- `HEARTBEAT_URL` — optional dead-man's-switch ping URL; see
+  [Alerting and off-host logs](#alerting-and-off-host-logs).
 - `KEVBOT_COMMIT` — not a `.env` value: the commit is passed as a Docker build
   arg by `deploy/setup-vm.sh` and shown by `/status` as the running build. It
   is `unknown` for local and CI builds.
 
-Logging is app-wide: `import { log } from './logging/logger'` and call
-`log.debug/info/warn/error(msg, ...extra)`. Every line goes to the console
-and is appended to the log file; `.gitignore` already excludes `*.log`.
+Logging is app-wide. Create a scoped logger with `createLogger('module')`
+from `src/logging/logger.ts` and call `log.debug/info/warn/error(message,
+fields)`. The console and journal get text; the file gets one JSON object per
+line. `.gitignore` already excludes `*.log`.

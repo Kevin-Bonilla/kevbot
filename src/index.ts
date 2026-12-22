@@ -1,13 +1,18 @@
 import { Client, GatewayIntentBits, MessageFlags } from 'discord.js';
 import type { ButtonInteraction, ChatInputCommandInteraction } from 'discord.js';
 import dotenv from 'dotenv';
-import { log, logTarget } from './logging/logger';
+import { createLogger, logTarget } from './logging/logger';
+import { attachGatewayLogging } from './logging/gateway';
 import { DeathCounterService } from './services/death-counter.service';
 import { announceBackUp, announceGoingDown } from './services/deployment.service';
+import { startHeartbeat } from './services/heartbeat.service';
 import { handlePurgeButton, PURGE_BUTTON_IDS } from './commands/index';
 import { slashCommands } from './commands/registry';
 
 dotenv.config();
+
+const log = createLogger('bot');
+let shuttingDown = false;
 
 /**
  * Record the effective logging setup before anything else can fail.
@@ -18,8 +23,11 @@ dotenv.config();
  * stable-ish: operators grep these fields and paths.
  */
 const logging = logTarget();
-log.info(`Kevbot starting (node ${process.version}, NODE_ENV=${process.env.NODE_ENV ?? 'development'})`);
-log.info(`Logging: level=${logging.level} format=${logging.format} file=${logging.file}`);
+log.info('Kevbot starting', {
+  node: process.version,
+  env: process.env.NODE_ENV ?? 'development',
+});
+log.info('Logging configured', { level: logging.level, file: logging.file });
 
 /**
  * Intents are deliberately minimal now that the bot is slash-only.
@@ -39,6 +47,16 @@ const client = new Client({
     GatewayIntentBits.GuildMembers,
   ],
 });
+
+attachGatewayLogging(client, {
+  // discord.js will not reconnect a shard after an unrecoverable close, and
+  // Client.isReady() stays true. Exit so systemd restarts the bot instead of
+  // letting the heartbeat ping for a process that is permanently deaf.
+  onUnrecoverableDisconnect: () => {
+    if (!shuttingDown) process.exit(1);
+  },
+});
+const heartbeat = startHeartbeat(client);
 
 const TOKEN = process.env.DISCORD_TOKEN;
 
@@ -61,25 +79,33 @@ const MAX_GUILD_COMMANDS = 100;
 async function registerSlashCommands(): Promise<void> {
   const body = slashCommands.map((command) => command.data.toJSON());
   if (body.length > MAX_GUILD_COMMANDS) {
-    log.error(
-      `Refusing to register ${body.length} slash commands: Discord caps guild ` +
-      `commands at ${MAX_GUILD_COMMANDS}. Split them into subcommands.`
-    );
+    log.error('Refusing to register slash commands: Discord caps guild commands', {
+      commandCount: body.length,
+      maxGuildCommands: MAX_GUILD_COMMANDS,
+    });
     return;
   }
 
   const guilds = [...client.guilds.cache.values()];
   if (guilds.length === 0) {
-    log.warn('No guilds cached at startup; skipped slash command registration.');
+    log.warn('No guilds cached at startup; skipped slash command registration');
     return;
   }
 
   for (const guild of guilds) {
     try {
       await guild.commands.set(body);
-      log.info(`Registered ${body.length} slash commands in ${guild.name} (${guild.id})`);
+      log.info('Registered slash commands', {
+        guildId: guild.id,
+        guildName: guild.name,
+        commandCount: body.length,
+      });
     } catch (err) {
-      log.error(`Failed to register slash commands in guild ${guild.id}:`, err);
+      log.error('Failed to register slash commands', {
+        guildId: guild.id,
+        guildName: guild.name,
+        err,
+      });
     }
   }
 }
@@ -88,8 +114,8 @@ async function registerSlashCommands(): Promise<void> {
  * Event listener for when the bot is ready.
  */
 client.once('clientReady', () => {
-  log.info(`Logged in as ${client.user?.tag}`);
-  log.info('KEVBOT is ONLINE!');
+  log.info('Logged in', { userTag: client.user?.tag, userId: client.user?.id });
+  log.info('KEVBOT is ONLINE!', { userId: client.user?.id });
   // Fire-and-forget: the ready handler must not await REST calls, and
   // registerSlashCommands() already logs its own failures.
   void registerSlashCommands();
@@ -101,18 +127,24 @@ client.once('clientReady', () => {
 });
 
 /**
- * A long-lived gateway connection will drop eventually — network blips, a
- * Discord-side restart, an idle host. Without these, the process stays alive
- * but permanently deaf, and the only symptom is a bot that stopped answering.
- * discord.js reconnects and re-emits clientReady on its own; these handlers
- * exist so the drop is visible in the log and a hard error is not silent.
+ * Fatal-error and signal handlers.
+ *
+ * Login failure and an uncaught exception both leave the process in a state it
+ * cannot recover from: a bad token would otherwise become an unhandled
+ * rejection with the process alive but deaf, and Node cannot safely continue
+ * after an uncaught exception. Both log the error and exit(1), so systemd
+ * restarts the bot and its start limit stops a crash loop. unhandledRejection
+ * is log-only: an unawaited rejection is a bug to fix, not a reason to drop a
+ * healthy gateway, and exiting there would turn every missed catch into an
+ * outage. Gateway lifecycle events are wired in logging/gateway.ts.
  */
-client.on('disconnect', () => log.warn('Gateway disconnected; reconnecting...'));
-client.on('reconnecting', () => log.info('Gateway reconnecting...'));
-client.on('error', (err) => log.error('Client error:', err));
-client.on('shardError', (err) => log.error('Shard error:', err));
-process.on('unhandledRejection', (err) => log.error('Unhandled promise rejection:', err));
-process.on('uncaughtException', (err) => log.error('Uncaught exception:', err));
+process.on('unhandledRejection', (err) => {
+  log.error('Unhandled promise rejection', { err });
+});
+process.on('uncaughtException', (err) => {
+  log.error('Uncaught exception; exiting', { err });
+  process.exit(1);
+});
 
 /**
  * Tells the user a command failed, without letting one bug take the bot down.
@@ -125,7 +157,14 @@ async function reportInteractionError(
   label: string,
   err: unknown
 ): Promise<void> {
-  log.error(`${label} failed:`, err);
+  const context = {
+    command: label,
+    guildId: interaction.guildId,
+    channelId: interaction.channelId,
+    userId: interaction.user.id,
+    interactionId: interaction.id,
+  };
+  log.error('Interaction failed', { ...context, err });
   const content = `Sorry, \`${label}\` hit an error: ${
     err instanceof Error ? err.message : String(err)
   }`;
@@ -136,7 +175,7 @@ async function reportInteractionError(
       await interaction.reply({ content, flags: MessageFlags.Ephemeral });
     }
   } catch (replyErr) {
-    log.error('Failed to report interaction error:', replyErr);
+    log.error('Failed to report interaction error', { ...context, err: replyErr });
   }
 }
 
@@ -160,7 +199,13 @@ function isPurgeButton(customId: string): boolean {
 client.on('interactionCreate', async (interaction) => {
   if (interaction.isButton()) {
     if (!isPurgeButton(interaction.customId)) {
-      log.warn(`Received unknown button interaction: ${interaction.customId}`);
+      log.warn('Received unknown button interaction', {
+        customId: interaction.customId,
+        guildId: interaction.guildId,
+        channelId: interaction.channelId,
+        userId: interaction.user.id,
+        interactionId: interaction.id,
+      });
       return;
     }
     try {
@@ -177,7 +222,13 @@ client.on('interactionCreate', async (interaction) => {
   if (!command) {
     // Normally impossible — Discord only sends commands we registered — but a
     // stale registration from a previous deploy can leave one behind.
-    log.warn(`Received unknown slash command: /${interaction.commandName}`);
+    log.warn('Received unknown slash command', {
+      command: `/${interaction.commandName}`,
+      guildId: interaction.guildId,
+      channelId: interaction.channelId,
+      userId: interaction.user.id,
+      interactionId: interaction.id,
+    });
     return;
   }
 
@@ -186,10 +237,19 @@ client.on('interactionCreate', async (interaction) => {
   // live here. It is a guardrail (keeps the counter jokes and the purge in
   // their channel), not the security boundary — the purge role gate is.
   if (command.requiredChannelId && interaction.channelId !== command.requiredChannelId) {
+    const requiredChannelId = command.requiredChannelId;
     await interaction.reply({
-      content: `\`/${command.data.name}\` only works in <#${command.requiredChannelId}>.`,
+      content: `\`/${command.data.name}\` only works in <#${requiredChannelId}>.`,
       flags: MessageFlags.Ephemeral,
-    }).catch((err) => log.error('Failed to report wrong-channel use:', err));
+    }).catch((err) => log.error('Failed to report wrong-channel use', {
+      command: `/${command.data.name}`,
+      guildId: interaction.guildId,
+      channelId: interaction.channelId,
+      userId: interaction.user.id,
+      interactionId: interaction.id,
+      requiredChannelId,
+      err,
+    }));
     return;
   }
 
@@ -202,9 +262,18 @@ client.on('interactionCreate', async (interaction) => {
 
 
 if (TOKEN && TOKEN !== 'YOUR_TOKEN_HERE') {
-  client.login(TOKEN);
+  client.login(TOKEN).catch((err) => {
+    // Without this catch a bad token is an unhandled rejection and the process
+    // stays alive, deaf and silent. Exiting lets systemd restart it (and its
+    // start limit stops a permanent token failure from looping forever).
+    log.error('Discord login failed; exiting so systemd can restart the bot', { err });
+    process.exit(1);
+  });
 } else {
-  log.error('Please provide a valid DISCORD_TOKEN in your .env file.');
+  log.error('Please provide a valid DISCORD_TOKEN in your .env file; exiting', {
+    envVar: 'DISCORD_TOKEN',
+  });
+  process.exit(1);
 }
 
 /**
@@ -222,19 +291,19 @@ if (TOKEN && TOKEN !== 'YOUR_TOKEN_HERE') {
  * call cannot outlast docker stop's 30 seconds and turn into a SIGKILL. SIGINT
  * is deliberately left quiet: it is a local Ctrl-C, not a deployment.
  */
-let shuttingDown = false;
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
-  log.info(`Received ${signal}, shutting down...`);
+  log.info('Shutting down', { signal });
+  heartbeat.stop();
   if (signal === 'SIGTERM') {
     await announceGoingDown(client);
   }
   try {
     await client.destroy();
-    log.info('Gateway closed cleanly.');
+    log.info('Gateway closed cleanly', { signal });
   } catch (err) {
-    log.error('Error during shutdown:', err);
+    log.error('Error during shutdown', { signal, err });
   }
   // Release the SQLite handle so the file is cleanly closed and any journal is
   // checkpointed before the process exits.
