@@ -205,6 +205,7 @@ if [ -f "$APP_DIR/deploy/kevbot.service" ]; then
 else
   say "No systemd unit found; start manually with:"
   echo "  docker run -d --name kevbot --restart unless-stopped \\"
+  echo "    --network host \\"
   echo "    --env-file $APP_DIR/.env \\"
   echo "    -v $APP_DIR/data:/app/data -v $APP_DIR/logs:/app/logs \\"
   echo "    kevbot:latest"
