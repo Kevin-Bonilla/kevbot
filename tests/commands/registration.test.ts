@@ -43,6 +43,7 @@ const RESTRICTED_CHANNEL_ID = '1552121753692667977';
  */
 const EXPECTED_COMMANDS: Record<string, { channelRestricted: boolean }> = {
   died: { channelRestricted: false },
+  undied: { channelRestricted: false },
   deathcounter: { channelRestricted: false },
   deathleaderboard: { channelRestricted: false },
   oopsie: { channelRestricted: true },

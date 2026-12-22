@@ -11,6 +11,7 @@ message commands: Discord intercepts a leading `/` client-side, so a literal
 | Command | What it does | Restrictions |
 | --- | --- | --- |
 | `/died <name>` | Records one death, creating the character on first use. | none |
+| `/undied <name>` | Removes one death, deleting the character when the count reaches zero. | none |
 | `/deathcounter <name>` | One character's death total. | none |
 | `/deathleaderboard` | Every character, most deaths first, with a grand total. | none |
 | `/oopsie` | Increments the Matthew Oopsie counter. | kevins-ai-chamber only |
@@ -93,6 +94,9 @@ Two kinds, both enforced in code:
 - `/oopsie` — increments the Oopsie counter, replies with the new total.
 - `/oopsiecounter` — replies with the current total.
 - `/died <name>` — +1 death for that character.
+- `/undied <name>` — -1 death for corrections. At zero the character is deleted:
+  `/deathcounter` reports no deaths and `/deathleaderboard` omits them. Unknown
+  names are left untouched, and it is unrestricted like `/died`.
 - `/deathcounter <name>` — that character's total.
 - `/deathleaderboard` — ranked list; splits into several messages when the list
   outgrows Discord's 2000-character limit.

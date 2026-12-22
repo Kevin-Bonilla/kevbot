@@ -24,7 +24,7 @@ message never reaches the bot.
 
 | Command | Restrictions |
 | --- | --- |
-| `/died`, `/deathcounter`, `/deathleaderboard` | none |
+| `/died`, `/undied`, `/deathcounter`, `/deathleaderboard` | none |
 | `/oopsie`, `/oopsiecounter` | kevins-ai-chamber only |
 | `/purge dry-run`, `/purge preview` + Confirm/Cancel | kevins-ai-chamber only + purge role |
 | `/debug` | kevins-ai-chamber only |
@@ -41,12 +41,16 @@ workflow and the whitelist/blacklist rules, is in
 
 ## Death counters
 
-`/died <name>`, `/deathcounter <name>`, and `/deathleaderboard` are covered in
-the table above. Counts are stored per character in `data/kevbot.db`, a SQLite
-database using Node's built-in `node:sqlite`. That means no database server on
-the host and no native module to compile in the alpine image. The file is
-created on first use and lives in the `data/` volume, so back it up (ideally
-with the bot stopped) along with the other `data/` files.
+`/died <name>`, `/undied <name>`, `/deathcounter <name>`, and
+`/deathleaderboard` are covered in the table above. `/undied` subtracts one
+death for corrections. At zero the character is deleted, so `/deathcounter`
+reports no deaths and `/deathleaderboard` omits them; an unknown name is left
+untouched. Like `/died`, it is unrestricted. Counts are stored per character
+in `data/kevbot.db`, a SQLite database using Node's built-in `node:sqlite`.
+That means no database server on the host and no native module to compile in
+the alpine image. The file is created on first use and lives in the `data/`
+volume, so back it up (ideally with the bot stopped) along with the other
+`data/` files.
 Node **22.13 or newer** is required for unflagged `node:sqlite`; the
 Dockerfile's `node:22-alpine` satisfies this, and CI verifies the module loads
 in the built image. Node still prints an `ExperimentalWarning` for

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { log } from '../logging/logger';
 
 /**
  * Persistent per-character death counters, backed by SQLite.
@@ -30,6 +31,12 @@ export interface DeathCounter {
   name: string;
   deaths: number;
 }
+
+/** Outcome of undoing one death. */
+export type DecrementResult =
+  | { kind: 'not-found' }
+  | { kind: 'decremented'; counter: DeathCounter }
+  | { kind: 'removed'; name: string };
 
 interface DeathCounterRow {
   name: string;
@@ -68,6 +75,10 @@ function getDb(): DatabaseSync {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const opened = new DatabaseSync(file);
   try {
+    // Wait for another connection's write lock instead of failing immediately
+    // with SQLITE_BUSY. The PRAGMA works on every Node version; the constructor
+    // `timeout` option only arrived in Node 22.16.
+    opened.exec('PRAGMA busy_timeout = 5000');
     opened.exec(SCHEMA);
   } catch (err) {
     // Never cache a connection whose schema was not established.
@@ -88,6 +99,23 @@ function closeDb(): void {
   }
   db = null;
   openPath = null;
+}
+
+function withImmediateTransaction<T>(work: (connection: DatabaseSync) => T): T {
+  const connection = getDb();
+  connection.exec('BEGIN IMMEDIATE');
+  try {
+    const result = work(connection);
+    connection.exec('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      connection.exec('ROLLBACK');
+    } catch {
+      closeDb();
+    }
+    throw err;
+  }
 }
 
 /**
@@ -139,6 +167,46 @@ export class DeathCounterService {
     // RETURNING on an INSERT ... ON CONFLICT always produces one row.
     if (!row) throw new Error(`Failed to record a death for ${name}.`);
     return row;
+  }
+
+  /** Removes one death, deleting the character when its last death is undone. */
+  static decrement(rawName: string): DecrementResult {
+    const { key } = normalizeName(rawName);
+
+    const result = withImmediateTransaction<DecrementResult>((connection) => {
+      const now = new Date().toISOString();
+      const updated = connection
+        .prepare(
+          `UPDATE death_counters
+              SET deaths = deaths - 1,
+                  updated_at = ?
+            WHERE key = ? AND deaths > 1
+            RETURNING name, deaths`
+        )
+        .get(now, key) as DeathCounterRow | undefined;
+
+      if (updated) return { kind: 'decremented', counter: updated };
+
+      const removed = connection
+        .prepare(
+          `DELETE FROM death_counters
+            WHERE key = ? AND deaths = 1
+            RETURNING name`
+        )
+        .get(key) as { name: string } | undefined;
+
+      return removed ? { kind: 'removed', name: removed.name } : { kind: 'not-found' };
+    });
+
+    if (result.kind === 'decremented') {
+      log.info(
+        `Death correction: ${result.counter.name} is back to ${result.counter.deaths} ` +
+          `death${result.counter.deaths === 1 ? '' : 's'}.`
+      );
+    } else if (result.kind === 'removed') {
+      log.info(`Death correction: ${result.name} removed from the counter at zero deaths.`);
+    }
+    return result;
   }
 
   /**
