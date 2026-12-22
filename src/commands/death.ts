@@ -6,12 +6,14 @@ import {
   MAX_NAME_LENGTH,
   normalizeName,
   type DeathCounter,
+  type DecrementResult,
 } from '../services/death-counter.service';
 
 /**
  * WoW death counters, as real Discord slash commands.
  *
  * `/died`            — +1 death for a character (creates it on first use)
+ * `/undied`          — -1 death for corrections (deletes the row at zero)
  * `/deathcounter`    — one character's total
  * `/deathleaderboard`— everyone, most deaths first
  *
@@ -64,6 +66,21 @@ export function formatDied(counter: DeathCounter): string {
   return counter.deaths === 1
     ? `💀 ${name} has died. That's their first death.`
     : `💀 ${name} has died. That's **${counter.deaths}** deaths.`;
+}
+
+/** `/undied` reply for a decrement, a removal, and an unknown name. */
+export function formatUndied(name: string, result: DecrementResult): string {
+  if (result.kind === 'not-found') {
+    return `No deaths recorded for **${escapeMarkdown(name)}** yet.`;
+  }
+  const stored = result.kind === 'decremented' ? result.counter.name : result.name;
+  const display = `**${escapeMarkdown(stored)}**`;
+  if (result.kind === 'removed') {
+    return `${display} is back to zero deaths and removed from the counter.`;
+  }
+  return result.counter.deaths === 1
+    ? `${display} is back to **1** death.`
+    : `${display} is back to **${result.counter.deaths}** deaths.`;
 }
 
 /** `/deathcounter` reply, including the never-recorded case. */
@@ -122,6 +139,18 @@ export const diedCommand: SlashCommand = {
     const name = await readNameOption(interaction, 'died');
     if (name === null) return;
     await interaction.reply(formatDied(DeathCounterService.increment(name)));
+  },
+};
+
+export const undiedCommand: SlashCommand = {
+  data: new SlashCommandBuilder()
+    .setName('undied')
+    .setDescription('Remove one death from a character; deletes the counter at zero')
+    .addStringOption(NAME_OPTION),
+  execute: async (interaction) => {
+    const name = await readNameOption(interaction, 'undied');
+    if (name === null) return;
+    await interaction.reply(formatUndied(name, DeathCounterService.decrement(name)));
   },
 };
 
