@@ -1,6 +1,11 @@
 import type { SlashCommand } from '../types';
 import { displayOopsieCountCommand, oopsieCommand } from './counter';
-import { deathCounterCommand, deathLeaderboardCommand, diedCommand } from './death';
+import {
+  deathCounterCommand,
+  deathLeaderboardCommand,
+  diedCommand,
+  undiedCommand,
+} from './death';
 import { debugCommand } from './debug';
 import { githubCommand } from './github';
 import { purgeCommand } from './purge';
@@ -23,6 +28,7 @@ import { statusCommand } from './status';
  */
 export const slashCommands: SlashCommand[] = [
   diedCommand,
+  undiedCommand,
   deathCounterCommand,
   deathLeaderboardCommand,
   oopsieCommand,
