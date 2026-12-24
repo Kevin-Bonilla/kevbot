@@ -12,6 +12,7 @@ import {
   undiedCommand,
 } from '../../src/commands/death';
 import { DeathCounterService } from '../../src/services/death-counter.service';
+import { closeDatabase } from '../../src/services/database.service';
 
 /**
  * Command-level tests: they exercise the real execute() handlers against a
@@ -63,7 +64,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  DeathCounterService.close();
+  closeDatabase();
   if (originalDataDir === undefined) delete process.env.KEVBOT_DATA_DIR;
   else process.env.KEVBOT_DATA_DIR = originalDataDir;
   if (originalLogFile === undefined) delete process.env.LOG_FILE;

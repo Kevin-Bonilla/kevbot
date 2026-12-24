@@ -22,10 +22,10 @@ message commands: Discord intercepts a leading `/` client-side, so a literal
 | `/status` | Uptime, running build, guild counts, gateway ping, memory, battery, and network link type. | none |
 | `/github` | Link to the repository. | none |
 
-Names are case-insensitive and whitespace-trimmed for the counters, so
-`matthew`, `Matthew`, and ` matthew ` are one character. Death counts live in
-`data/kevbot.db` (SQLite, built into Node 22 — no database server and no native
-addon to install).
+Names are case-insensitive and whitespace-trimmed for the death counters, so
+`matthew`, `Matthew`, and ` matthew ` are one character. Death counts and the
+Oopsie counter live in `data/kevbot.db` (SQLite, built into Node 22 — no
+database server and no native addon to install).
 
 If a command does not appear in Discord, the bot is missing the
 `applications.commands` scope: re-invite it with that scope. If it appears but
