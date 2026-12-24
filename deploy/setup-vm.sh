@@ -220,6 +220,7 @@ Done. Useful commands:
   sudo systemctl restart kevbot   # after a git pull + rebuild
 
 Note: .env, data/whitelisted_users.json, data/blacklisted_users.json and
-data/kevbot.db are gitignored and exist only on this host. Back them up before
-reinstalling or replacing the machine.
+data/kevbot.db (the death counters and Oopsie counter database) are gitignored
+and exist only on this host. Back them up before reinstalling or replacing the
+machine.
 EOF

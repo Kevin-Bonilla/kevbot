@@ -45,12 +45,15 @@ workflow and the whitelist/blacklist rules, is in
 `/deathleaderboard` are covered in the table above. `/undied` subtracts one
 death for corrections. At zero the character is deleted, so `/deathcounter`
 reports no deaths and `/deathleaderboard` omits them; an unknown name is left
-untouched. Like `/died`, it is unrestricted. Counts are stored per character
-in `data/kevbot.db`, a SQLite database using Node's built-in `node:sqlite`.
+untouched. Like `/died`, it is unrestricted. Death counts are stored per character
+in `data/kevbot.db`, the same SQLite database that holds the Oopsie counter
+behind `/oopsie` and `/oopsiecounter`, using Node's built-in `node:sqlite`.
 That means no database server on the host and no native module to compile in
-the alpine image. The file is created on first use and lives in the `data/`
-volume, so back it up (ideally with the bot stopped) along with the other
-`data/` files.
+the alpine image. On first use against a database with no Oopsie row, the bot
+seeds that counter once from the tracked `data/counter.json` and uses SQLite
+from then on. Both counters are stored in `data/kevbot.db`, which is created
+on first use and lives in the `data/` volume, so back it up (ideally with the
+bot stopped) along with the other `data/` files.
 Node **22.13 or newer** is required for unflagged `node:sqlite`; the
 Dockerfile's `node:22-alpine` satisfies this, and CI verifies the module loads
 in the built image. Node still prints an `ExperimentalWarning` for
@@ -141,8 +144,8 @@ exits nonzero instead of looking green. Operate the service with
 Secrets and the user lists are gitignored, so they exist only on the host:
 `.env` (token, purge role), `data/whitelisted_users.json`, and
 `data/blacklisted_users.json`. Copy them onto a new machine by hand. The
-death-counter database (`data/kevbot.db`) is also host-only state. Back it up
-with the lists, since it holds the only copy of the counts.
+counters database (`data/kevbot.db`) is also host-only state. Back it up with
+the lists, since it holds the live death counts and Oopsie counter.
 
 ### Deploy runner
 
