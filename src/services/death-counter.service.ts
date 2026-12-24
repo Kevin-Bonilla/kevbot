@@ -1,27 +1,23 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { getDatabase, withImmediateTransaction } from './database.service';
 import { log } from '../logging/logger';
 
 /**
  * Persistent per-character death counters, backed by SQLite.
  *
- * Why SQLite instead of another JSON file: the old oopsie counter (see
- * counter.service.ts) is a single number, but death counters are a growing set
- * of rows that need case-insensitive lookups, an ordered leaderboard, and an
- * increment that cannot lose a write. Those are one-line SQL statements; in
- * JSON they are hand-rolled read-modify-write code.
+ * Both this and the single-number Oopsie counter (counter.service.ts) live in
+ * the shared database owned by database.service.ts. Death counters need
+ * case-insensitive lookups, an ordered leaderboard, and an increment that
+ * cannot lose a write; those are one-line SQL statements, where JSON would
+ * need hand-rolled read-modify-write code.
  *
  * The database uses Node's built-in `node:sqlite` (unflagged since Node
  * 22.13, still marked experimental) so there is no native module to compile in
  * the alpine image and no database server to run on the host. One file,
  * `data/kevbot.db`, lives on the same volume as the rest of the bot's state.
  *
- * The data directory is overridable (KEVBOT_DATA_DIR) for the same reason as
- * in counter.service.ts: tests must be able to point at a temp dir instead of
- * the real data/kevbot.db that the running bot writes. The path is resolved per
- * call rather than at import time so a test can set the env var in beforeEach
- * and get a clean database per case.
+ * The data directory is overridable (KEVBOT_DATA_DIR); database.service.ts
+ * resolves it per call rather than at import time so a test can set the env
+ * var in beforeEach and get a clean database per case.
  */
 
 /** Discord string options max out at this, so the service enforces it too. */
@@ -41,81 +37,6 @@ export type DecrementResult =
 interface DeathCounterRow {
   name: string;
   deaths: number;
-}
-
-const dbPath = (): string =>
-  path.join(
-    process.env.KEVBOT_DATA_DIR
-      ? path.resolve(process.env.KEVBOT_DATA_DIR)
-      : path.resolve(__dirname, '../../data'),
-    'kevbot.db'
-  );
-
-const SCHEMA = `
-  CREATE TABLE IF NOT EXISTS death_counters (
-    key        TEXT PRIMARY KEY,
-    name       TEXT NOT NULL,
-    deaths     INTEGER NOT NULL CHECK (deaths >= 0),
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  );
-`;
-
-// One connection, reopened when KEVBOT_DATA_DIR changes (tests do this per
-// case). Opening per call would also work, but this keeps the schema check to
-// once per database and avoids an open/close on every leaderboard refresh.
-let db: DatabaseSync | null = null;
-let openPath: string | null = null;
-
-function getDb(): DatabaseSync {
-  const file = dbPath();
-  if (db?.isOpen && openPath === file) return db;
-
-  closeDb();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const opened = new DatabaseSync(file);
-  try {
-    // Wait for another connection's write lock instead of failing immediately
-    // with SQLITE_BUSY. The PRAGMA works on every Node version; the constructor
-    // `timeout` option only arrived in Node 22.16.
-    opened.exec('PRAGMA busy_timeout = 5000');
-    opened.exec(SCHEMA);
-  } catch (err) {
-    // Never cache a connection whose schema was not established.
-    opened.close();
-    throw err;
-  }
-  db = opened;
-  openPath = file;
-  return db;
-}
-
-function closeDb(): void {
-  if (!db) return;
-  try {
-    if (db.isOpen) db.close();
-  } catch {
-    // Already closed (or a close that failed); the next getDb() reopens.
-  }
-  db = null;
-  openPath = null;
-}
-
-function withImmediateTransaction<T>(work: (connection: DatabaseSync) => T): T {
-  const connection = getDb();
-  connection.exec('BEGIN IMMEDIATE');
-  try {
-    const result = work(connection);
-    connection.exec('COMMIT');
-    return result;
-  } catch (err) {
-    try {
-      connection.exec('ROLLBACK');
-    } catch {
-      closeDb();
-    }
-    throw err;
-  }
 }
 
 /**
@@ -152,7 +73,7 @@ export class DeathCounterService {
   static increment(rawName: string): DeathCounter {
     const { key, name } = normalizeName(rawName);
     const now = new Date().toISOString();
-    const row = getDb()
+    const row = getDatabase()
       .prepare(
         `INSERT INTO death_counters (key, name, deaths, created_at, updated_at)
          VALUES (?, ?, 1, ?, ?)
@@ -215,7 +136,7 @@ export class DeathCounterService {
    */
   static get(rawName: string): DeathCounter | null {
     const { key } = normalizeName(rawName);
-    const row = getDb()
+    const row = getDatabase()
       .prepare('SELECT name, deaths FROM death_counters WHERE key = ?')
       .get(key) as DeathCounterRow | undefined;
     return row ?? null;
@@ -226,17 +147,12 @@ export class DeathCounterService {
    * leaderboard order is stable between calls instead of SQLite's whim.
    */
   static list(): DeathCounter[] {
-    return getDb()
+    return getDatabase()
       .prepare(
         `SELECT name, deaths
          FROM death_counters
          ORDER BY deaths DESC, name COLLATE NOCASE ASC`
       )
       .all() as unknown as DeathCounter[];
-  }
-
-  /** Releases the SQLite handle (tests and clean shutdown). */
-  static close(): void {
-    closeDb();
   }
 }

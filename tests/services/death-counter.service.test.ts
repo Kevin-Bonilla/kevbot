@@ -12,6 +12,7 @@ import {
   type DeathCounter,
   type DecrementResult,
 } from '../../src/services/death-counter.service';
+import { closeDatabase } from '../../src/services/database.service';
 import { log } from '../../src/logging/logger';
 
 /**
@@ -37,7 +38,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-  DeathCounterService.close();
+  closeDatabase();
   if (originalDataDir === undefined) delete process.env.KEVBOT_DATA_DIR;
   else process.env.KEVBOT_DATA_DIR = originalDataDir;
   if (originalLogFile === undefined) delete process.env.LOG_FILE;
@@ -520,7 +521,7 @@ describe('persistence', () => {
     DeathCounterService.increment('Matthew');
     expect(fs.existsSync(path.join(tempDir, 'kevbot.db'))).toBe(true);
 
-    DeathCounterService.close();
+    closeDatabase();
 
     expect(DeathCounterService.get('Matthew')).toEqual({ name: 'Matthew', deaths: 2 });
   });

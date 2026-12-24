@@ -3,7 +3,7 @@ import type { ButtonInteraction, ChatInputCommandInteraction } from 'discord.js'
 import dotenv from 'dotenv';
 import { createLogger, logTarget } from './logging/logger';
 import { attachGatewayLogging } from './logging/gateway';
-import { DeathCounterService } from './services/death-counter.service';
+import { closeDatabase } from './services/database.service';
 import { announceBackUp, announceGoingDown } from './services/deployment.service';
 import { startHeartbeat } from './services/heartbeat.service';
 import { handlePurgeButton, PURGE_BUTTON_IDS } from './commands/index';
@@ -307,7 +307,7 @@ async function shutdown(signal: string): Promise<void> {
   }
   // Release the SQLite handle so the file is cleanly closed and any journal is
   // checkpointed before the process exits.
-  DeathCounterService.close();
+  closeDatabase();
   // Give the logger a moment to flush the last line, then exit.
   setTimeout(() => process.exit(0), 250).unref();
 }
