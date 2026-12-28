@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { Client } from 'discord.js';
 import { ADMIN_CHANNELS } from '../config/admin-channels';
 import { createLogger } from '../logging/logger';
+import { sendChannelMessage } from './discord-channel.service';
 
 const log = createLogger('deploy');
 
@@ -157,49 +158,19 @@ function clearMarker(): void {
 /**
  * Posts one line to the announcement channel.
  *
- * `channels.fetch` rather than `channels.cache.get` so the send still works on
- * a cold cache (the awake message is posted as soon as the client is ready,
- * before anyone has touched the channel). A missing channel, missing Send
- * Messages permission, or a hung request is logged and reported as false; the
- * caller decides what that means for the marker.
+ * A missing channel, missing Send Messages permission, or a hung request is
+ * logged and reported as false; the caller decides what that means for the
+ * marker.
  */
-async function sendToChannel(client: Client, content: string): Promise<boolean> {
-  try {
-    const channel = await withTimeout(client.channels.fetch(ANNOUNCEMENT_CHANNEL_ID), SEND_TIMEOUT_MS);
-    if (!channel || !channel.isSendable()) {
-      log.warn(
-        'Deployment announcement channel is missing or not sendable; ' +
-        'check the bot is still in the guild and can post there',
-        { channelId: ANNOUNCEMENT_CHANNEL_ID }
-      );
-      return false;
-    }
-    // Explicit <unknown>: channel.send() returns a union of Message<false> and
-    // Message<true> promises, and inference would pin T to one arm of it.
-    await withTimeout<unknown>(channel.send(content), SEND_TIMEOUT_MS);
-    return true;
-  } catch (err) {
-    log.error('Could not post the deployment announcement', {
-      channelId: ANNOUNCEMENT_CHANNEL_ID,
-      err,
-    });
-    return false;
-  }
-}
-
-/** Rejects rather than hanging the shutdown path on a wedged REST call. */
-async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
+function sendToChannel(client: Client, content: string): Promise<boolean> {
+  return sendChannelMessage(client, ANNOUNCEMENT_CHANNEL_ID, content, {
+    log,
+    timeoutMs: SEND_TIMEOUT_MS,
+    unsendableMessage:
+      'Deployment announcement channel is missing or not sendable; ' +
+      'check the bot is still in the guild and can post there',
+    failureMessage: 'Could not post the deployment announcement',
+  });
 }
 
 /**
