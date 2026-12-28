@@ -26,6 +26,6 @@
  * free to diverge without dragging each other along.
  */
 export const ADMIN_CHANNELS = {
-  /** kevins-ai-chamber — the counter, `/debug`, and the purge are confined here. */
+  /** kevins-ai-chamber — the counter, `/debug`, and the purge are confined here; error alerts post here. */
   kevinsAiChamber: '1552121753692667977',
 } as const;

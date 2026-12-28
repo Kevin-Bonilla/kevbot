@@ -7,7 +7,6 @@ import { formatFieldEntries, sanitizeFields, type SafeFields } from './log-field
  * Central app logger. The console/journald copy is always human-readable text;
  * the log file is always JSON Lines (one object per line), so local tools such
  * as `jq` can filter records and an Error stack stays inside one record.
- * Nothing ships logs off the host.
  *
  * Configuration (.env), read lazily on every call:
  *   LOG_LEVEL   debug | info | warn | error (default: info; unknown -> info)
@@ -30,6 +29,13 @@ import { formatFieldEntries, sanitizeFields, type SafeFields } from './log-field
  */
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 export type LogFields = Record<string, unknown>;
+
+export interface ErrorLogRecord {
+  time: Date;
+  scope: string;
+  message: string;
+  fields: SafeFields;
+}
 
 export interface Logger {
   debug(message: string, fields?: LogFields): void;
@@ -72,6 +78,22 @@ const SERVICE_NAME = 'kevbot';
 const ensuredDirs = new Set<string>();
 let warnedAboutFile = false;
 let cachedHost: string | null = null;
+
+const errorListeners = new Set<(record: ErrorLogRecord) => void>();
+
+/**
+ * Subscribes to error-level log records. The listener receives sanitized
+ * fields and is called after the console and file writes; listener errors are
+ * swallowed so logging never throws. Returns an idempotent unsubscribe.
+ */
+export function subscribeToErrorLogs(
+  listener: (record: ErrorLogRecord) => void
+): () => void {
+  errorListeners.add(listener);
+  return () => {
+    errorListeners.delete(listener);
+  };
+}
 
 function isLogLevel(value: string): value is LogLevel {
   return value === 'debug' || value === 'info' || value === 'warn' || value === 'error';
@@ -169,8 +191,20 @@ function write(level: LogLevel, scope: string, message: string, fields?: LogFiel
     } catch (err) {
       warnAboutFile(filePath, err);
     }
+
+    if (level === 'error') {
+      notifyErrorListeners({ time: at, scope, message: msg, fields: safeFields });
+    }
   } catch {
     // Logging must never take the bot down: swallow anything unexpected.
+  }
+}
+
+function notifyErrorListeners(record: ErrorLogRecord): void {
+  for (const listener of [...errorListeners]) {
+    try {
+      listener(record);
+    } catch {}
   }
 }
 

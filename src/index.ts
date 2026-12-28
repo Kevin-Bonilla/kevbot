@@ -6,6 +6,7 @@ import { attachGatewayLogging } from './logging/gateway';
 import { closeDatabase } from './services/database.service';
 import { announceBackUp, announceGoingDown } from './services/deployment.service';
 import { startHeartbeat } from './services/heartbeat.service';
+import { startErrorAlerts } from './services/error-alert.service';
 import { handlePurgeButton, PURGE_BUTTON_IDS } from './commands/index';
 import { slashCommands } from './commands/registry';
 
@@ -57,6 +58,7 @@ attachGatewayLogging(client, {
   },
 });
 const heartbeat = startHeartbeat(client);
+const errorAlerts = startErrorAlerts(client);
 
 const TOKEN = process.env.DISCORD_TOKEN;
 
@@ -296,6 +298,7 @@ async function shutdown(signal: string): Promise<void> {
   shuttingDown = true;
   log.info('Shutting down', { signal });
   heartbeat.stop();
+  errorAlerts.stop();
   if (signal === 'SIGTERM') {
     await announceGoingDown(client);
   }

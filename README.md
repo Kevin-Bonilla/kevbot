@@ -311,16 +311,26 @@ logs the HTTP status or a redacted error summary. When `HEARTBEAT_URL` is
 blank, a debug line records that the heartbeat is disabled; an invalid URL
 logs a warning.
 
-The unit's `StartLimitBurst=5` and `StartLimitIntervalSec=300` in `[Unit]`
-stop a crash loop from restarting forever. Error-level alerts to Discord are
-not wired; the heartbeat reports that the bot is down, and the commands above
-show why.
+Error-level log records are also posted to Discord in the `kevins-ai-chamber`
+channel. The channel is pinned in code (`ADMIN_CHANNELS.kevinsAiChamber`), so
+there is no environment variable for it. An alert includes the scope, message,
+ISO time, and sanitized fields, including Error stacks, truncated to fit
+Discord's 2000-character limit, and is sent without any mentions. Alerts have a
+10-minute cooldown. Errors during the cooldown are counted and reported in the
+next alert. Nothing is sent while the client is not ready, so startup failures
+are covered by the heartbeat. If fetching the channel or sending fails, the bot
+logs a warning and continues. The failed alert stays in the logs and is not
+retried.
 
-Logs stay on the host. The accepted risk is that a disk failure or a lost
-MacBook loses every log line and the bot's state with it. Healthchecks sees
-only the ping requests, not the logs. If off-host shipping returns, tail the
-JSONL file or forward the journal with an external agent, and keep credentials
-out of the bot; the file is already structured for it.
+The unit's `StartLimitBurst=5` and `StartLimitIntervalSec=300` in `[Unit]`
+stop a crash loop from restarting forever.
+
+Full logs stay on the host. Only error-level alert summaries go to Discord.
+The accepted risk is that a disk failure or a lost MacBook loses every log line
+and the bot's state with it. Healthchecks sees only the ping requests, not the
+logs. If off-host shipping returns, tail the JSONL file or forward the journal
+with an external agent, and keep credentials out of the bot; the file is
+already structured for it.
 
 ## Environment
 Copy `.env.example` to `.env`. Key variables:
