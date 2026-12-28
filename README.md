@@ -62,24 +62,27 @@ in the built image. Node still prints an `ExperimentalWarning` for
 
 ## Wordle reminders
 
-`/wordle-reminder enabled:<true|false>` opts a user in or out of a daily nudge.
-The command is unrestricted and replies ephemerally:
+`/wordle-reminder enabled:<true|false>` opts a user in or out of daily Wordle
+nudges. The command is unrestricted and replies ephemerally:
 `You're opted in to daily Wordle reminders.` or
-`You're opted out of daily Wordle reminders.` Subscriptions and daily run
-records live in `data/kevbot.db` (`wordle_reminder_subscribers` and
+`You're opted out of daily Wordle reminders.` Subscriptions and run records
+live in `data/kevbot.db` (`wordle_reminder_subscribers` and
 `wordle_reminder_runs`).
 
-In production the bot schedules one reminder a day at `WORDLE_REMINDER_TIME`
-(24-hour `HH:MM`, default `22:00`) in `WORDLE_TIMEZONE` (IANA name, default
-`America/Chicago`). The scheduler uses a single re-armed timer, so a run cannot
-overlap the next one, and a process that starts after today's time waits for
-tomorrow instead of sending late. An invalid time or timezone logs a warning
-and disables reminders; it does not crash the bot. Reminders only run when
-`NODE_ENV=production`, like the deploy announcements, so `npm run dev` never
-posts.
+In production the bot schedules reminders at each comma-separated 24-hour
+`HH:MM` time in `WORDLE_REMINDER_TIMES` (default `20:00,22:00`) in
+`WORDLE_TIMEZONE` (IANA name, default `America/Chicago`). The 22:00 check pings
+anyone who still has not finished today's Wordle, including people who were
+already pinged at 20:00 and ignored it. The scheduler uses a single re-armed
+timer, so a run cannot overlap the next one, and a process that starts after a
+slot's time waits for the next slot instead of sending late. An invalid entry
+or timezone logs a warning and disables reminders; it does not crash the bot.
+Reminders only run when `NODE_ENV=production`, like the deploy announcements,
+so `npm run dev` never posts.
 
 When the timer fires, the bot checks `wordle_reminder_runs` for the local
-`YYYY-MM-DD` day and skips if that day already ran. Otherwise it scans recent
+`YYYY-MM-DD` day and `HH:MM` slot and skips if that slot already ran. Otherwise
+it scans recent
 `#general` messages through Discord's REST API for play notices from the
 official Discord Wordle Activity bot (`1211781489931452447`), stops once
 messages are older than the start of the local day (capped at 10 pages of 100),
@@ -91,9 +94,9 @@ playing get one message in `#general`:
 `Wordle reminder: <@id> ... you haven't played today's Wordle yet!`
 (mention list split only if it would exceed Discord's 2000-character limit).
 If there are no subscribers or everyone already played, nothing is sent. The
-day is recorded after a successful send or a no-send run; a failed scan or send
-logs an error and leaves the day unrecorded. The service logs use the
-`wordle-reminder` scope.
+day and slot are recorded after a successful send or a no-send run; a failed
+scan or send logs an error and leaves the slot unrecorded. The service logs use
+the `wordle-reminder` scope.
 
 Limitations:
 
@@ -420,9 +423,10 @@ Copy `.env.example` to `.env`. Key variables:
   [Alerting and off-host logs](#alerting-and-off-host-logs).
 - `BATTERY_ALERT_INTERVAL_MS` — optional battery check interval in
   milliseconds (default `3600000`); see [Battery alerts](#battery-alerts).
-- `WORDLE_REMINDER_TIME` — optional daily Wordle reminder time in 24-hour
-  `HH:MM` (default `22:00`); see [Wordle reminders](#wordle-reminders).
-- `WORDLE_TIMEZONE` — optional IANA timezone for `WORDLE_REMINDER_TIME`
+- `WORDLE_REMINDER_TIMES` — optional comma-separated Wordle reminder times in
+  24-hour `HH:MM` (default `20:00,22:00`); see
+  [Wordle reminders](#wordle-reminders).
+- `WORDLE_TIMEZONE` — optional IANA timezone for `WORDLE_REMINDER_TIMES`
   (default `America/Chicago`); see [Wordle reminders](#wordle-reminders).
 - `KEVBOT_COMMIT` — not a `.env` value: the commit is passed as a Docker build
   arg by `deploy/setup-vm.sh` and shown by `/status` as the running build. It

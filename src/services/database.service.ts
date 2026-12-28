@@ -39,9 +39,11 @@ const SCHEMA = `
   );
 
   CREATE TABLE IF NOT EXISTS wordle_reminder_runs (
-    day            TEXT PRIMARY KEY,
+    day            TEXT NOT NULL,
+    slot           TEXT NOT NULL,
     sent_at        TEXT NOT NULL,
-    reminded_count INTEGER NOT NULL CHECK (reminded_count >= 0)
+    reminded_count INTEGER NOT NULL CHECK (reminded_count >= 0),
+    PRIMARY KEY (day, slot)
   );
 `;
 

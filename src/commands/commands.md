@@ -69,21 +69,23 @@ replies ephemerally:
 - `enabled:false` — `You're opted out of daily Wordle reminders.`
 
 The command is unrestricted. Subscriptions are stored in
-`data/kevbot.db` (`wordle_reminder_subscribers`), and each local day's run is
-recorded in `wordle_reminder_runs` so duplicate triggers skip.
+`data/kevbot.db` (`wordle_reminder_subscribers`), and each local day and slot
+is recorded in `wordle_reminder_runs` so duplicate triggers skip.
 
-In production, a daily timer fires at `WORDLE_REMINDER_TIME` (24-hour `HH:MM`,
-default `22:00`) in `WORDLE_TIMEZONE` (IANA, default `America/Chicago`). Invalid
-values log a warning and disable reminders; `npm run dev` (not
-`NODE_ENV=production`) never schedules them. On fire the bot scans recent
-`#general` messages over REST for play notices from the Discord Wordle Activity
-bot (`1211781489931452447`). The app's Message Content privileged intent must
-stay enabled in the Developer Portal so REST responses include content; the
-bot does not request it on the gateway. It resolves display names to guild
-members and pings subscribers who have not played today with
+In production, a timer fires at each comma-separated 24-hour `HH:MM` time in
+`WORDLE_REMINDER_TIMES` (default `20:00,22:00`) in `WORDLE_TIMEZONE` (IANA,
+default `America/Chicago`). The 22:00 check pings anyone still not finished
+today's Wordle, including people already pinged at 20:00. Invalid entries log a
+warning and disable reminders; `npm run dev` (not `NODE_ENV=production`) never
+schedules them. On fire the bot scans recent `#general` messages over REST for
+play notices from the Discord Wordle Activity bot (`1211781489931452447`). The
+app's Message Content privileged intent must stay enabled in the Developer
+Portal so REST responses include content; the bot does not request it on the
+gateway. It resolves display names to guild members and pings subscribers who
+have not played today with
 `Wordle reminder: <@id> ... you haven't played today's Wordle yet!`. Nothing is
 posted when there are no subscribers or everyone played. A failed scan or send
-logs an error and leaves the day unrecorded.
+logs an error and leaves the slot unrecorded.
 
 Limitations: only plays of the Discord Wordle Activity announced in `#general`
 are seen (nytimes.com or another channel is not), and the scan stops after 10
