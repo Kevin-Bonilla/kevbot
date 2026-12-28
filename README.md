@@ -70,7 +70,7 @@ records live in `data/kevbot.db` (`wordle_reminder_subscribers` and
 `wordle_reminder_runs`).
 
 In production the bot schedules one reminder a day at `WORDLE_REMINDER_TIME`
-(24-hour `HH:MM`, default `20:00`) in `WORDLE_TIMEZONE` (IANA name, default
+(24-hour `HH:MM`, default `22:00`) in `WORDLE_TIMEZONE` (IANA name, default
 `America/Chicago`). The scheduler uses a single re-armed timer, so a run cannot
 overlap the next one, and a process that starts after today's time waits for
 tomorrow instead of sending late. An invalid time or timezone logs a warning
@@ -421,7 +421,7 @@ Copy `.env.example` to `.env`. Key variables:
 - `BATTERY_ALERT_INTERVAL_MS` — optional battery check interval in
   milliseconds (default `3600000`); see [Battery alerts](#battery-alerts).
 - `WORDLE_REMINDER_TIME` — optional daily Wordle reminder time in 24-hour
-  `HH:MM` (default `20:00`); see [Wordle reminders](#wordle-reminders).
+  `HH:MM` (default `22:00`); see [Wordle reminders](#wordle-reminders).
 - `WORDLE_TIMEZONE` — optional IANA timezone for `WORDLE_REMINDER_TIME`
   (default `America/Chicago`); see [Wordle reminders](#wordle-reminders).
 - `KEVBOT_COMMIT` — not a `.env` value: the commit is passed as a Docker build

@@ -237,7 +237,7 @@ describe('resolveDisplayNamesToUserIds', () => {
 describe('parseWordleReminderConfig', () => {
   it('uses the defaults when env values are missing or blank', () => {
     expect(parseWordleReminderConfig({})).toEqual({
-      hour: 20,
+      hour: 22,
       minute: 0,
       timeZone: DEFAULT_WORDLE_TIMEZONE,
     });
@@ -675,8 +675,8 @@ describe('startWordleReminder', () => {
     const handle = startWordleReminder(client);
     expect(sent).toEqual([]);
 
-    // 2026-06-16T01:00:00Z is 20:00 CDT on 2026-06-15.
-    await vi.advanceTimersByTimeAsync(13 * 60 * 60 * 1000);
+    // 2026-06-16T03:00:00Z is 22:00 CDT on 2026-06-15.
+    await vi.advanceTimersByTimeAsync(15 * 60 * 60 * 1000);
     expect(sent).toHaveLength(1);
     expect(WordleReminderService.hasRun('2026-06-15')).toBe(true);
 

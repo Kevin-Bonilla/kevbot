@@ -26,7 +26,7 @@ const REMINDER_SUFFIX = " you haven't played today's Wordle yet!";
  *
  * Users toggle a subscription with `/wordle-reminder enabled:<true|false>`,
  * stored in `data/kevbot.db`. In production a single re-armed timer fires once
- * a day at WORDLE_REMINDER_TIME in WORDLE_TIMEZONE (defaults 20:00
+ * a day at WORDLE_REMINDER_TIME in WORDLE_TIMEZONE (defaults 22:00
  * America/Chicago), scans the recent history of `#general` via REST, and pings
  * subscribers who have not played today's Wordle.
  *

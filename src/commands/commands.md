@@ -73,7 +73,7 @@ The command is unrestricted. Subscriptions are stored in
 recorded in `wordle_reminder_runs` so duplicate triggers skip.
 
 In production, a daily timer fires at `WORDLE_REMINDER_TIME` (24-hour `HH:MM`,
-default `20:00`) in `WORDLE_TIMEZONE` (IANA, default `America/Chicago`). Invalid
+default `22:00`) in `WORDLE_TIMEZONE` (IANA, default `America/Chicago`). Invalid
 values log a warning and disable reminders; `npm run dev` (not
 `NODE_ENV=production`) never schedules them. On fire the bot scans recent
 `#general` messages over REST for play notices from the Discord Wordle Activity
