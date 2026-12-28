@@ -7,6 +7,7 @@ import { closeDatabase } from './services/database.service';
 import { announceBackUp, announceGoingDown } from './services/deployment.service';
 import { startHeartbeat } from './services/heartbeat.service';
 import { startErrorAlerts } from './services/error-alert.service';
+import { startBatteryAlerts } from './services/battery-alerts.service';
 import { handlePurgeButton, PURGE_BUTTON_IDS } from './commands/index';
 import { slashCommands } from './commands/registry';
 
@@ -59,6 +60,7 @@ attachGatewayLogging(client, {
 });
 const heartbeat = startHeartbeat(client);
 const errorAlerts = startErrorAlerts(client);
+let batteryAlerts: { stop(): void } | null = null;
 
 const TOKEN = process.env.DISCORD_TOKEN;
 
@@ -126,6 +128,10 @@ client.once('clientReady', () => {
   // process left a fresh deploy marker (see deployment.service.ts), so a crash
   // restart stays quiet instead of announcing itself as an update.
   void announceBackUp(client);
+
+  // Start after ready so Discord sends work; never throws, and its timer is
+  // stopped in shutdown before the gateway closes.
+  if (!batteryAlerts) batteryAlerts = startBatteryAlerts(client);
 });
 
 /**
@@ -299,6 +305,7 @@ async function shutdown(signal: string): Promise<void> {
   log.info('Shutting down', { signal });
   heartbeat.stop();
   errorAlerts.stop();
+  batteryAlerts?.stop();
   if (signal === 'SIGTERM') {
     await announceGoingDown(client);
   }

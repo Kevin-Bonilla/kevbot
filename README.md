@@ -208,10 +208,34 @@ battery and network readings are live. Each command reads
 `/sys/class/power_supply/BAT*` and the lowest-metric default route in
 `/proc/net/route` (then `/sys/class/net/<iface>`). The container uses
 `--network host`, so the route and interfaces it sees are the host's rather
-than the Docker bridge's virtual `eth0`. Missing battery data shows
-`N/A (no battery)` or `N/A (unavailable)`, and an unclassified link shows
-`unknown`; the rest of the status still renders. See
-[src/commands/commands.md](src/commands/commands.md).
+than the Docker bridge's virtual `eth0`. The unit also bind-mounts
+`/sys/class/power_supply` read-only so battery sysfs is reliably visible in the
+container. Missing battery data shows `N/A (no battery)` or
+`N/A (unavailable)`, and an unclassified link shows `unknown`; the rest of the
+status still renders. See [src/commands/commands.md](src/commands/commands.md).
+
+### Battery alerts
+
+Once the gateway is ready, the bot checks the battery at startup and every
+hour, and posts in kevins-ai-chamber when the charger is unplugged
+(`bro someone unplugged me`) or the battery is at 20% or lower while
+discharging (`I don't feel so good… I'm fading — **18%**`, with the actual
+percentage). "Unplugged" means `status` is `Discharging`; `Not charging` and
+`Full` with AC connected stay quiet.
+
+Each alert kind is independent. A condition alerts when it first becomes true
+and repeats at most once per check interval while it persists. Plugging the
+charger back in or recovering above 20% re-arms the alert, so the next
+transition alerts immediately. The last-sent timestamps live in
+`data/battery-alerts.json`, so a deploy restart within the repeat interval
+does not re-post an alert that was already sent; if a condition is true with no
+saved timestamp, the first check after startup alerts. Failed sends do not
+update the timestamps, so the next check retries. Missing or unreadable battery
+data is a no-op that logs one warning per process and leaves the saved state
+alone.
+
+`BATTERY_ALERT_INTERVAL_MS` overrides the check interval in milliseconds
+(default `3600000`; invalid or non-positive values fall back to the default).
 
 The bot handles `SIGTERM`/`SIGINT` for a clean gateway shutdown. It logs
 gateway disconnects, reconnects, login failures, and unhandled rejections so a
@@ -345,6 +369,8 @@ Copy `.env.example` to `.env`. Key variables:
   which is `/opt/kevbot/logs/kevbot.log` on the host).
 - `HEARTBEAT_URL` — optional dead-man's-switch ping URL; see
   [Alerting and off-host logs](#alerting-and-off-host-logs).
+- `BATTERY_ALERT_INTERVAL_MS` — optional battery check interval in
+  milliseconds (default `3600000`); see [Battery alerts](#battery-alerts).
 - `KEVBOT_COMMIT` — not a `.env` value: the commit is passed as a Docker build
   arg by `deploy/setup-vm.sh` and shown by `/status` as the running build. It
   is `unknown` for local and CI builds.

@@ -46,7 +46,8 @@ Environment=NODE_ENV=production
 ExecStartPre=-/usr/bin/docker rm -f kevbot
 # Host networking gives /status the MacBook's default route and interfaces.
 # The default Docker bridge only exposes its virtual eth0. The bot listens on
-# no ports.
+# no ports. Mount power_supply read-only so the container reliably sees host
+# battery and charger sysfs for /status and the hourly battery alerts.
 ExecStart=/usr/bin/docker run \
   --name kevbot \
   --hostname kevbot \
@@ -57,6 +58,7 @@ ExecStart=/usr/bin/docker run \
   --env-file /opt/kevbot/.env \
   -v /opt/kevbot/data:/app/data \
   -v /opt/kevbot/logs:/app/logs \
+  -v /sys/class/power_supply:/sys/class/power_supply:ro \
   kevbot:latest
 # The container writes its shutdown log lines and the deploy marker as uid
 # 1000. If anything changed data/ or logs/ ownership while it was running — the

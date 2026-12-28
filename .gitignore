@@ -18,4 +18,10 @@ data/kevbot.db*
 data/deploy-pending.json
 data/deploy-pending.json.tmp
 
+# Last-sent timestamps for the hourly battery alerts, so a restart does not
+# repeat an alert for the same unplug / low-battery event. Runtime state on the
+# data volume, never committed.
+data/battery-alerts.json
+data/battery-alerts.json.tmp
+
 crash.log
