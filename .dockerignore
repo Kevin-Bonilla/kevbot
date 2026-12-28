@@ -33,7 +33,6 @@ data/purge_results.json
 Dockerfile
 .dockerignore
 README.md
-PLAN.md
 deploy
 
 # Tests are a CI-only concern. The image never runs them, and shipping them
