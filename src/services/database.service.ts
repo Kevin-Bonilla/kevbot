@@ -5,10 +5,11 @@ import { DatabaseSync } from 'node:sqlite';
 /**
  * The bot's single SQLite database, `data/kevbot.db`.
  *
- * Both the death counters and the single Oopsie counter live here. The
- * database uses Node's built-in `node:sqlite` (unflagged since Node 22.13,
- * still marked experimental) so there is no native module to compile in the
- * alpine image and no database server to run on the host. One file lives on
+ * The death counters, the single Oopsie counter, and the Wordle reminder
+ * subscriptions/runs live here. The database uses Node's built-in `node:sqlite`
+ * (unflagged since Node 22.13, still marked experimental) so there is no native
+ * module to compile in the alpine image and no database server to run on the
+ * host. One file lives on
  * the same volume as the rest of the bot's state.
  *
  * The data directory is overridable (KEVBOT_DATA_DIR) for the same reason as
@@ -30,6 +31,17 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS oopsie_counter (
     id    INTEGER PRIMARY KEY CHECK (id = 1),
     count INTEGER NOT NULL CHECK (count >= 0)
+  );
+
+  CREATE TABLE IF NOT EXISTS wordle_reminder_subscribers (
+    user_id    TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS wordle_reminder_runs (
+    day            TEXT PRIMARY KEY,
+    sent_at        TEXT NOT NULL,
+    reminded_count INTEGER NOT NULL CHECK (reminded_count >= 0)
   );
 `;
 
