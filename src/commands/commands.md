@@ -21,11 +21,13 @@ message commands: Discord intercepts a leading `/` client-side, so a literal
 | `/debug` | Bot status and guild counts. | kevins-ai-chamber only |
 | `/status` | Uptime, running build, guild counts, gateway ping, memory, battery, and network link type. | none |
 | `/github` | Link to the repository. | none |
+| `/wordle-reminder enabled:<boolean>` | Opt in or out of daily Wordle reminders; ephemeral confirmation. | none |
 
 Names are case-insensitive and whitespace-trimmed for the death counters, so
-`matthew`, `Matthew`, and ` matthew ` are one character. Death counts and the
-Oopsie counter live in `data/kevbot.db` (SQLite, built into Node 22 — no
-database server and no native addon to install).
+`matthew`, `Matthew`, and ` matthew ` are one character. Death counts, the
+Oopsie counter, and Wordle reminder opt-ins/runs live in `data/kevbot.db`
+(SQLite, built into Node 22 — no database server and no native addon to
+install).
 
 If a command does not appear in Discord, the bot is missing the
 `applications.commands` scope: re-invite it with that scope. If it appears but
@@ -57,6 +59,37 @@ from rendering.
 The container runs with `--network host`, so `/proc/net/route` and
 `/sys/class/net` describe the host's network stack. With the default Docker
 bridge, the container would see only its virtual `eth0`.
+
+## Wordle reminders
+
+`/wordle-reminder enabled:<true|false>` toggles a user's subscription and
+replies ephemerally:
+
+- `enabled:true` — `You're opted in to daily Wordle reminders.`
+- `enabled:false` — `You're opted out of daily Wordle reminders.`
+
+The command is unrestricted. Subscriptions are stored in
+`data/kevbot.db` (`wordle_reminder_subscribers`), and each local day's run is
+recorded in `wordle_reminder_runs` so duplicate triggers skip.
+
+In production, a daily timer fires at `WORDLE_REMINDER_TIME` (24-hour `HH:MM`,
+default `20:00`) in `WORDLE_TIMEZONE` (IANA, default `America/Chicago`). Invalid
+values log a warning and disable reminders; `npm run dev` (not
+`NODE_ENV=production`) never schedules them. On fire the bot scans recent
+`#general` messages over REST for play notices from the Discord Wordle Activity
+bot (`1211781489931452447`). The app's Message Content privileged intent must
+stay enabled in the Developer Portal so REST responses include content; the
+bot does not request it on the gateway. It resolves display names to guild
+members and pings subscribers who have not played today with
+`Wordle reminder: <@id> ... you haven't played today's Wordle yet!`. Nothing is
+posted when there are no subscribers or everyone played. A failed scan or send
+logs an error and leaves the day unrecorded.
+
+Limitations: only plays of the Discord Wordle Activity announced in `#general`
+are seen (nytimes.com or another channel is not), and the scan stops after 10
+pages of 100 messages; truncated `Name and N others ... playing` notices name
+only the first user; display names must be unique and current (unknown or
+duplicate names are ignored); subscribers who left the guild are not pinged.
 
 ## Deployment announcements
 

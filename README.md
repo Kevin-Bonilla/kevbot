@@ -30,6 +30,7 @@ message never reaches the bot.
 | `/debug` | kevins-ai-chamber only |
 | `/status` | none |
 | `/github` | none |
+| `/wordle-reminder enabled:<boolean>` | none |
 
 The channel and role restrictions are deliberate and enforced in code (channel
 in `src/index.ts`, role in `src/services/role-gate.service.ts`);
@@ -58,6 +59,54 @@ Node **22.13 or newer** is required for unflagged `node:sqlite`; the
 Dockerfile's `node:22-alpine` satisfies this, and CI verifies the module loads
 in the built image. Node still prints an `ExperimentalWarning` for
 `node:sqlite` at startup — that is expected until the module is marked stable.
+
+## Wordle reminders
+
+`/wordle-reminder enabled:<true|false>` opts a user in or out of a daily nudge.
+The command is unrestricted and replies ephemerally:
+`You're opted in to daily Wordle reminders.` or
+`You're opted out of daily Wordle reminders.` Subscriptions and daily run
+records live in `data/kevbot.db` (`wordle_reminder_subscribers` and
+`wordle_reminder_runs`).
+
+In production the bot schedules one reminder a day at `WORDLE_REMINDER_TIME`
+(24-hour `HH:MM`, default `20:00`) in `WORDLE_TIMEZONE` (IANA name, default
+`America/Chicago`). The scheduler uses a single re-armed timer, so a run cannot
+overlap the next one, and a process that starts after today's time waits for
+tomorrow instead of sending late. An invalid time or timezone logs a warning
+and disables reminders; it does not crash the bot. Reminders only run when
+`NODE_ENV=production`, like the deploy announcements, so `npm run dev` never
+posts.
+
+When the timer fires, the bot checks `wordle_reminder_runs` for the local
+`YYYY-MM-DD` day and skips if that day already ran. Otherwise it scans recent
+`#general` messages through Discord's REST API for play notices from the
+official Discord Wordle Activity bot (`1211781489931452447`), stops once
+messages are older than the start of the local day (capped at 10 pages of 100),
+and resolves the notice display names against the guild's member display names.
+The app's Message Content privileged intent must stay enabled in the Developer
+Portal so REST responses include message content; the bot still does not
+request it on the gateway or subscribe to message events. Subscribers not seen
+playing get one message in `#general`:
+`Wordle reminder: <@id> ... you haven't played today's Wordle yet!`
+(mention list split only if it would exceed Discord's 2000-character limit).
+If there are no subscribers or everyone already played, nothing is sent. The
+day is recorded after a successful send or a no-send run; a failed scan or send
+logs an error and leaves the day unrecorded. The service logs use the
+`wordle-reminder` scope.
+
+Limitations:
+
+- Only plays of the Discord Wordle Activity announced by its bot in `#general`
+  are detected. Playing on nytimes.com or in another channel is not seen, and
+  the reminder will still ping that subscriber.
+- Truncated notices (`Name and N others ... playing`) identify only the first
+  named user; the other players are not credited.
+- Display names must be unique and current. Unknown or duplicated display names
+  are ignored, so a subscriber with a duplicate name can be reminded even after
+  playing, and a rename between playing and the reminder may miss the play.
+- Subscribers who are no longer guild members are skipped when reminders go
+  out.
 
 ## Deployment (always-on)
 
@@ -371,6 +420,10 @@ Copy `.env.example` to `.env`. Key variables:
   [Alerting and off-host logs](#alerting-and-off-host-logs).
 - `BATTERY_ALERT_INTERVAL_MS` — optional battery check interval in
   milliseconds (default `3600000`); see [Battery alerts](#battery-alerts).
+- `WORDLE_REMINDER_TIME` — optional daily Wordle reminder time in 24-hour
+  `HH:MM` (default `20:00`); see [Wordle reminders](#wordle-reminders).
+- `WORDLE_TIMEZONE` — optional IANA timezone for `WORDLE_REMINDER_TIME`
+  (default `America/Chicago`); see [Wordle reminders](#wordle-reminders).
 - `KEVBOT_COMMIT` — not a `.env` value: the commit is passed as a Docker build
   arg by `deploy/setup-vm.sh` and shown by `/status` as the running build. It
   is `unknown` for local and CI builds.
