@@ -52,6 +52,7 @@ const EXPECTED_COMMANDS: Record<string, { channelRestricted: boolean }> = {
   debug: { channelRestricted: true },
   status: { channelRestricted: false },
   github: { channelRestricted: false },
+  'wordle-reminder': { channelRestricted: false },
 };
 
 type OptionJson = {

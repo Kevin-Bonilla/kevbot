@@ -10,6 +10,7 @@ import { debugCommand } from './debug';
 import { githubCommand } from './github';
 import { purgeCommand } from './purge';
 import { statusCommand } from './status';
+import { wordleReminderCommand } from './wordle-reminder';
 
 /**
  * The single registry of commands the bot publishes to Discord.
@@ -37,4 +38,5 @@ export const slashCommands: SlashCommand[] = [
   debugCommand,
   statusCommand,
   githubCommand,
+  wordleReminderCommand,
 ];

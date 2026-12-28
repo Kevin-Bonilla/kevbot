@@ -8,6 +8,7 @@ import { announceBackUp, announceGoingDown } from './services/deployment.service
 import { startHeartbeat } from './services/heartbeat.service';
 import { startErrorAlerts } from './services/error-alert.service';
 import { startBatteryAlerts } from './services/battery-alerts.service';
+import { startWordleReminder } from './services/wordle-reminder.service';
 import { handlePurgeButton, PURGE_BUTTON_IDS } from './commands/index';
 import { slashCommands } from './commands/registry';
 
@@ -41,7 +42,9 @@ log.info('Logging configured', { level: logging.level, file: logging.file });
  * GuildMessages and MessageContent are gone with the `!` commands. Slash
  * commands arrive over the interactions gateway, not as message events, so
  * requesting MessageContent would only widen the bot's privilege for no gain
- * (and it is the intent Discord requires extra approval for).
+ * (and it is the intent Discord requires extra approval for). The Wordle
+ * reminder scans channel history over REST, which uses the app's Message
+ * Content toggle in the Developer Portal rather than a gateway intent.
  */
 const client = new Client({
   intents: [
@@ -61,6 +64,7 @@ attachGatewayLogging(client, {
 const heartbeat = startHeartbeat(client);
 const errorAlerts = startErrorAlerts(client);
 let batteryAlerts: { stop(): void } | null = null;
+let wordleReminders: { stop(): void } = { stop() {} };
 
 const TOKEN = process.env.DISCORD_TOKEN;
 
@@ -132,6 +136,10 @@ client.once('clientReady', () => {
   // Start after ready so Discord sends work; never throws, and its timer is
   // stopped in shutdown before the gateway closes.
   if (!batteryAlerts) batteryAlerts = startBatteryAlerts(client);
+
+  // Production-only daily Wordle reminder; the handle is a no-op elsewhere
+  // and is stopped in shutdown alongside the other timers.
+  wordleReminders = startWordleReminder(client);
 });
 
 /**
@@ -306,6 +314,7 @@ async function shutdown(signal: string): Promise<void> {
   heartbeat.stop();
   errorAlerts.stop();
   batteryAlerts?.stop();
+  wordleReminders.stop();
   if (signal === 'SIGTERM') {
     await announceGoingDown(client);
   }
